@@ -38,9 +38,12 @@ extern void ios7lab_register_sd(IOService *platform);
 #endif
 #if defined(BOARD_CONFIG_S5L8740_N31)
 extern void n31_register_storage(IOService *platform);
+extern void exynos5420_register_storage(IOService *platform);
 extern void n31_register_pmu(IOService *platform);
 extern void n31_register_peripherals(IOService *platform);
 extern "C" void n31_register_mbx(IOService *platform);
+extern "C" void exynos5420_register_mali(IOService *platform);
+extern "C" void exynos5420_register_battery(IOService *platform);
 extern void ios7leo_register_display(IOService *platform);
 extern void ios7leo_register_hid_touch(IOService *platform);
 #endif
@@ -100,10 +103,17 @@ bool AppleARMPE::start(IOService * provider)
 #endif
 #if defined(BOARD_CONFIG_S5L8740_N31)
     ios7leo_register_display(this);
+#if !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
     n31_register_mbx(this);
     n31_register_pmu(this);
     n31_register_peripherals(this);
     n31_register_storage(this);
+#else
+    n31_register_peripherals(this);
+    exynos5420_register_storage(this);
+    exynos5420_register_mali(this);
+    exynos5420_register_battery(this);
+#endif
     ios7leo_register_hid_touch(this);
 #endif
     return true;

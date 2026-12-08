@@ -6,7 +6,7 @@
  * macOS Finder, iTunes, ideviceinfo, ideviceinstaller, and idevicesyslog work
  * natively like a real iPod touch!
  */
-#if defined(BOARD_CONFIG_S5L8740_N31)
+#if defined(BOARD_CONFIG_S5L8740_N31) && !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 
 #include <sys/param.h>
 #include <sys/systm.h>

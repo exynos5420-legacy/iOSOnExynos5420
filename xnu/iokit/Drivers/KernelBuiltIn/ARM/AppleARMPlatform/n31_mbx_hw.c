@@ -1,3 +1,5 @@
+/* PowerVR MBX Lite: iPod nano 7G hardware, not on the Exynos 5420. */
+#if !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 /*
  * n31_mbx_hw.c -- S5L8740 PowerVR MBX Lite hardware driver for XNU (N31).
  *
@@ -1506,3 +1508,5 @@ void n31_mbx_hw_get_stats(uint32_t *scenes_ok, uint32_t *scenes_fail, uint32_t *
     if (scenes_fail) *scenes_fail = gScenesFail;
     if (rearms) *rearms = gRearms;
 }
+
+#endif /* !BOARD_CONFIG_EXYNOS5420_CHAGALL */

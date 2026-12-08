@@ -447,7 +447,11 @@ static void mikey_push(uint16_t usage, uint32_t down)
     gMikeyTail = next;
 }
 
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+extern "C" int n31_mikey_poll_button_n31(uint16_t *page, uint16_t *usage, uint32_t *down)
+#else
 extern "C" int n31_mikey_poll_button(uint16_t *page, uint16_t *usage, uint32_t *down)
+#endif
 {
     if (gMikeyHead == gMikeyTail && gCodecOnline && gGpio && gAudioLock) {
         /* GPIO 0x55 (85): bank 10 (0x144), bit 5, active-low */
@@ -2185,6 +2189,9 @@ void n31_register_peripherals(IOService *platform)
          * (Does NOT register a BSD interface or IONetworkInterface, so en0 stays free
          * for BTServer PAN-U / Personal Hotspot.) */
         IOService *dtRoot = platform->getProvider() ? platform->getProvider() : platform;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+        dtRoot = NULL;  /* chagallte: keep our own iPad DeviceTree model/chip-id */
+#endif
         {
             /* Set per-iOS-release DeviceTree model / compatible / chip-id so libMobileGestalt
              * selects a valid UDID version (never falling back to ffff... on iOS 5-10) and
@@ -2280,6 +2287,9 @@ void n31_register_peripherals(IOService *platform)
         }
         IOLog("N31Crypto: published AppleKeyStore + IOAESAccelerator + AppleMobileFileIntegrity + SysCfg + wlan + IONetworkStack\n");
     }
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    return;     /* chagallte: software crypto/identity services only, no nano MMIO */
+#endif
     if (!gAudioLock) gAudioLock = IOLockAlloc();
     if (!gBtLock) gBtLock = IOLockAlloc();
     gSpi0  = map_mmio(N31_SPI0_PHYS,   &dSpi0,  &mSpi0);
@@ -2350,4 +2360,17 @@ void n31_register_peripherals(IOService *platform)
     }
 }
 
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* chagallte: nano-only hardware helpers referenced by unused N31 audio/PMU/USB-ethernet code */
+extern "C" {
+int  n31_pmu_write_reg(uint8_t, uint8_t) { return -1; }
+int  n31_pmu_read_reg(uint8_t) { return -1; }
+void n31_mbx_dcache_clean(const void *, size_t) { }
+void n31_mbx_dcache_inv(void *, size_t) { }
+int  n31_ueth_create(const uint8_t [6], n31_ueth_notify_fn, void *, uint64_t *, uint32_t *) { return -1; }
+int  n31_ueth_set_link(uint64_t, int) { return -1; }
+int  n31_ueth_is_enabled(uint64_t) { return 0; }
+void n31_ueth_destroy(uint64_t) { }
+}
+#endif
 #endif /* BOARD_CONFIG_S5L8740_N31 */

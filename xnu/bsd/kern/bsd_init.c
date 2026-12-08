@@ -970,9 +970,11 @@ bsd_init(void)
 	        extern void n31_usbmux_bsd_ready(void);
 	        extern void n31_user_ethernet_init(void);
 	        extern void n31_idle_reclaim_init(void);
+#if !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 	        n31_bt_bsd_init();
 	        n31_usbmux_bsd_ready();
 	        n31_user_ethernet_init();
+#endif
 	        n31_idle_reclaim_init();
 	    }
 #endif
@@ -1161,6 +1163,14 @@ lightning_bolt(__unused void *dummy)
 	{
 		static uint32_t lbolt_sec = 0;
 		lbolt_sec++;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+		if (lbolt_sec >= 20u) {
+			extern void exy_dvfs_tick(void);
+			exy_dvfs_tick();
+			extern void exy_battery_tick(void);
+			exy_battery_tick();
+		}
+#endif
 		if (lbolt_sec == 30u || lbolt_sec == 90u || lbolt_sec == 180u || lbolt_sec == 300u) {
 			extern void n31_dump_top_zones(void);
 			n31_dump_top_zones();
@@ -1178,6 +1188,54 @@ lightning_bolt(__unused void *dummy)
 			proc_list_unlock();
 			kprintf("\n");
 		}
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+		if (lbolt_sec >= 60u && (lbolt_sec % (lbolt_sec <= 900u ? 30u : 120u)) == 0u) {
+			extern uint32_t exy_task_cpu_ms(task_t);
+			extern void exy_dump_task_threads(task_t, const char *);
+			static char dl[96];
+			static int dl_init;
+			task_t dump[6];
+			const char *dn[6];
+			int nd = 0;
+			if (!dl_init) {
+				dl_init = 1;
+				if (!PE_parse_boot_argn("exy_dump", dl, sizeof(dl)))
+					strlcpy(dl, "lsd,SpringBoard,backboardd", sizeof(dl));
+			}
+			kprintf("EXY CPU(t=%us):", lbolt_sec);
+			proc_list_lock();
+			proc_t pp;
+			LIST_FOREACH(pp, &allproc, p_list) {
+				if (pp->task && nd < 6) {
+					const char *c = dl;
+					size_t ln = strlen(pp->p_comm);
+					while (*c) {
+						const char *e = c;
+						while (*e && *e != ',') e++;
+						if ((size_t)(e - c) == ln && strncmp(c, pp->p_comm, ln) == 0) {
+							extern void exy_wq_dump(proc_t);
+							exy_wq_dump(pp);
+							task_reference(pp->task);
+							dn[nd] = pp->p_comm;
+							dump[nd++] = pp->task;
+							break;
+						}
+						c = *e ? e + 1 : e;
+					}
+				}
+			}
+			proc_list_unlock();
+			kprintf("\n");
+			{
+				extern void exy_prof_dump(void);
+				exy_prof_dump();
+			}
+			for (int k = 0; k < nd; k++) {
+				exy_dump_task_threads(dump[k], dn[k]);
+				task_deallocate(dump[k]);
+			}
+		}
+#endif
 	}
 #endif
 

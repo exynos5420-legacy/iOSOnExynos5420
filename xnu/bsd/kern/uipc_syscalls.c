@@ -1369,6 +1369,23 @@ recvfrom_nocancel(struct proc *p, struct recvfrom_nocancel_args *uap, int32_t *r
 	msg.msg_controllen = 0;
 	msg.msg_flags = uap->flags;
 	error = recvit(p, uap->s, &msg, auio, uap->fromlenaddr, retval);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	{
+		extern int exy_kev_match_ext(void);
+		static uint32_t rlog;
+		if (error == 0 && *retval > 0 && rlog < 60 && exy_kev_match_ext()) {
+			char b[200];
+			int n = *retval < (int)sizeof(b) - 1 ? *retval : (int)sizeof(b) - 1, k;
+			if (copyin(uap->buf, b, n) == 0) {
+				for (k = 0; k < n; k++)
+					if (b[k] < 32 || b[k] > 126) b[k] = '.';
+				b[n] = 0;
+				rlog++;
+				printf("EXY recv %s fd=%d n=%d: %s\n", p->p_comm, uap->s, *retval, b);
+			}
+		}
+	}
+#endif
 	if (auio != NULL) {
 		uio_free(auio);
 	}

@@ -657,6 +657,29 @@ filt_vm(struct knote *kn, long hint)
  *	Timer filter lock is held.
  *
  */
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* chagallte debug: log timer registrations / delivered kevents of the process named by boot-arg exy_kev */
+static int
+exy_kev_match(void)
+{
+	static char nm[20];
+	static int init;
+	static uint64_t t0;
+	proc_t cp = current_proc();
+	if (!init) {
+		uint32_t ts = 0;
+		init = 1;
+		if (!PE_parse_boot_argn("exy_kev", nm, sizeof(nm)))
+			nm[0] = 0;
+		(void)PE_parse_boot_argn("exy_kev_t", &ts, sizeof(ts));
+		nanoseconds_to_absolutetime((uint64_t)ts * NSEC_PER_SEC, &t0);
+	}
+	return nm[0] && cp && mach_absolute_time() >= t0 && strcmp(cp->p_comm, nm) == 0;
+}
+int exy_kev_match_ext(void);
+int exy_kev_match_ext(void) { return exy_kev_match(); }
+#endif
+
 static int
 filt_timervalidate(struct knote *kn)
 {
@@ -691,6 +714,19 @@ filt_timervalidate(struct knote *kn)
 		nanoseconds_to_absolutetime((uint64_t)kn->kn_sdata * multiplier, &raw);
 	}
 
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	{
+		static uint32_t tlog;
+		if (tlog < 60 && exy_kev_match()) {
+			clock_sec_t cs; clock_nsec_t cn;
+			clock_get_calendar_nanotime(&cs, &cn);
+			tlog++;
+			printf("EXY timer id=%llx fl=%x ffl=%x sdata=%llx raw=%llx abs=%llx cal=%lu.%09u\n",
+			       kn->kn_kevent.ident, kn->kn_flags, kn->kn_sfflags, (unsigned long long)kn->kn_sdata, raw,
+			       mach_absolute_time(), (unsigned long)cs, cn);
+		}
+	}
+#endif
 	kn->kn_ext[0] = 0;
 	kn->kn_sdata = 0;
 
@@ -698,7 +734,15 @@ filt_timervalidate(struct knote *kn)
 #if defined(BOARD_CONFIG_S5L8740_N31)
 		uint64_t ten_years_abs = 0;
 		nanoseconds_to_absolutetime(315360000ULL * NSEC_PER_SEC, &ten_years_abs);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+		/* iOS 10 libdispatch: NOTE_ABSOLUTE without NOTE_MACHTIME is a WALL-clock deadline checked
+		 * against gettimeofday; with no RTC the calendar is near 1970, so the "< 10 years" guess
+		 * mis-read it as uptime and fired early -> re-arm spin in every daemon. */
+		(void)ten_years_abs;
+		if (kn->kn_sfflags & kNoteMachTime) {
+#else
 		if ((kn->kn_sfflags & kNoteMachTime) || (raw < ten_years_abs)) {
+#endif
 			uint64_t now = mach_absolute_time();
 			if (raw <= now) {
 				kn->kn_ext[0] = 0;
@@ -1560,6 +1604,16 @@ n31_wq_kevent_callback(__unused struct kqueue *kq, struct kevent64_s *kevp, void
 	int32_t qos = ut ? ut->uu_kevent.ss_kevent.qos_cur_qos : 0;
 	int error;
 
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	{
+		static uint32_t evlog;
+		if (evlog < 300 && exy_kev_match()) {
+			evlog++;
+			printf("EXY kev id=%llx filt=%d fl=%x ffl=%x data=%llx ext=%llx,%llx\n", kevp->ident,
+			       kevp->filter, kevp->flags, kevp->fflags, kevp->data, kevp->ext[0], kevp->ext[1]);
+		}
+	}
+#endif
 	error = kevent_copyout(kevp, &ctx->uev, current_proc(), 2);
 	if (error == 0) {
 		ctx->count++;
@@ -1960,6 +2014,12 @@ kevent_register(struct kqueue *kq, struct kevent64_s *kev, __unused struct proc 
 			kev->fflags = 0;
 			kev->data = 0;
 			kn->kn_kevent = *kev;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+			/* EV_VANISHED (0x200) on input only asks for vanish notification; echoing it back on every
+			 * event sends libdispatch (iOS 10) down its vanished-source path with a live unote -> launchd
+			 * data aborts in _dispatch_kevent_drain. We never report vanish, so drop it. */
+			kn->kn_flags &= ~0x0200U;
+#endif
 			kn->kn_inuse = 1;  /* for f_attach() */
 			kn->kn_status = KN_ATTACHING;
 

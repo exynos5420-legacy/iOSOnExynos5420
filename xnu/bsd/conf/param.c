@@ -84,7 +84,11 @@
 
 struct	timezone tz = { TIMEZONE, PST };
 
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+#define	NPROC 1000	/* iOS 10 userland runs well over 100 processes; 1 GiB RAM */
+#else
 #define	NPROC (20 + 16 * MAXUSERS)
+#endif
 #define HNPROC 2500	/* based on thread_max */
 int	maxproc = NPROC;
 int	maxprocperuid = NPROC/2;

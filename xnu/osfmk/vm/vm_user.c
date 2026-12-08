@@ -1936,6 +1936,25 @@ mach_make_memory_entry_64(
 
 	boolean_t		force_shadow = FALSE;
 
+	/*
+	 * Newer flags (xnu-3248+, used by iOS 9/10 userland, e.g. libdispatch's firehose buffer:
+	 * VM_PROT_DEFAULT | MAP_MEM_VM_SHARE on a fresh anonymous range).
+	 *  - MAP_MEM_VM_SHARE: share the existing range = what the regular (non NAMED_CREATE)
+	 *    path below already does (named entry on the backing object).
+	 *  - MAP_MEM_USE_DATA_ADDR / MAP_MEM_4K_DATA_ADDR: offset is a data address that may be
+	 *    unaligned; the regular path truncates/rounds, which is what callers get for
+	 *    page-aligned buffers.
+	 * MAP_MEM_VM_COPY needs vm_map_copy-backed named entries: still rejected.
+	 */
+#define MAP_MEM_USE_DATA_ADDR_NEW	0x100000
+#define MAP_MEM_VM_COPY_NEW		0x200000
+#define MAP_MEM_VM_SHARE_NEW		0x400000
+#define MAP_MEM_4K_DATA_ADDR_NEW	0x800000
+	if (permission & (MAP_MEM_VM_SHARE_NEW | MAP_MEM_USE_DATA_ADDR_NEW | MAP_MEM_4K_DATA_ADDR_NEW)) {
+		if (permission & (MAP_MEM_NAMED_CREATE | MAP_MEM_ONLY))
+			return KERN_INVALID_ARGUMENT;
+		permission &= ~(MAP_MEM_VM_SHARE_NEW | MAP_MEM_USE_DATA_ADDR_NEW | MAP_MEM_4K_DATA_ADDR_NEW);
+	}
 	if (((permission & 0x00FF0000) &
 	     ~(MAP_MEM_ONLY |
 	       MAP_MEM_NAMED_CREATE |
@@ -1944,6 +1963,7 @@ mach_make_memory_entry_64(
 		/*
 		 * Unknown flag: reject for forward compatibility.
 		 */
+		printf("mach_make_memory_entry_64: unsupported flags 0x%x\n", permission & 0x00FF0000);
 		return KERN_INVALID_VALUE;
 	}
 

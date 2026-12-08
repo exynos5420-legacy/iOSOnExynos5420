@@ -3113,7 +3113,8 @@ exec_extract_strings(struct image_params *imgp)
 		imgp->ip_envc++;
 	}
 
-#if defined(BOARD_CONFIG_S5L8740_N31)
+#if defined(BOARD_CONFIG_S5L8740_N31) && !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	/* (not on chagallte: native 2560x1600 iPad UI, no libn31ui scaling tweak) */
 	/* On iOS 6+, launchd spawns UIKit apps directly (stripping SpringBoard's
 	 * DYLD_INSERT_LIBRARIES). Inject /usr/lib/libn31ui.dylib into .app/ bundles
 	 * so Settings (App Scaling + Slide to Unlock) and all stock/3rd-party apps

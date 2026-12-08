@@ -3,7 +3,7 @@
  * Hardware support for XNU on S5L8740 hardware and NanoEmu.
  */
 
-#if defined(BOARD_CONFIG_S5L8740_N31)
+#if defined(BOARD_CONFIG_S5L8740_N31) && !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 
 #include <mach/mach_types.h>
 #include <IOKit/IOPlatformExpert.h>

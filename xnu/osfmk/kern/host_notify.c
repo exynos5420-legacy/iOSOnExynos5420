@@ -49,7 +49,11 @@ static zone_t			host_notify_zone;
 static queue_head_t		host_notify_queue[HOST_NOTIFY_TYPE_MAX+1];
 
 static mach_msg_id_t	host_notify_replyid[HOST_NOTIFY_TYPE_MAX+1] =
-								{ HOST_CALENDAR_CHANGED_REPLYID };
+								{ HOST_CALENDAR_CHANGED_REPLYID
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+								, HOST_CALENDAR_CHANGED_REPLYID + 1	/* host_calendar_set */
+#endif
+								};
 
 struct host_notify_entry {
 	queue_chain_t		entries;
@@ -206,3 +210,14 @@ host_notify_calendar_change(void)
 
 	host_notify_all(HOST_NOTIFY_CALENDAR_CHANGE, &msg.Head, sizeof (msg));
 }
+
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+void host_notify_calendar_set(void);
+void
+host_notify_calendar_set(void)
+{
+	__Request__host_calendar_changed_t	msg;
+
+	host_notify_all(HOST_NOTIFY_CALENDAR_SET, &msg.Head, sizeof (msg));
+}
+#endif

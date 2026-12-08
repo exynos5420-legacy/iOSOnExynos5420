@@ -98,6 +98,7 @@
 
 #if NAMEDRSRCFORK
 #include <sys/xattr.h>
+#include <pexpert/pexpert.h>
 #endif
 /*
  * The minimum volfs-style pathname is 9.
@@ -255,6 +256,41 @@ retry_copy:
 	}
 	if (error)
 	        goto error_out;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	/* No GPU yet: HDR.videoprocessor sizes arrays from glGetIntegerv() without a GL context, gets
+	 * garbage and aborts mediaserverd in a loop. Hide the bundle so MediaToolbox skips it.
+	 * Boot-arg exy_hidehdr=0 disables. */
+	{
+		static int hide = -1;
+		if (hide < 0) {
+			int v = 1;
+			PE_parse_boot_argn("exy_hidehdr", &v, sizeof(v));
+			hide = v;
+		}
+		static const char pat[] = "VideoProcessors/HDR.videoprocessor";
+		int hit = 0;
+		if (hide) {
+			const char *c;
+			for (c = cnp->cn_pnbuf; *c && !hit; c++)
+				if (*c == 'V' && strncmp(c, pat, sizeof(pat) - 1) == 0)
+					hit = 1;
+		}
+		{
+			static int nlog;
+			const char *c;
+			for (c = cnp->cn_pnbuf; *c; c++)
+				if (*c == 'A' && strncmp(c, "AVCaptureSession", 16) == 0) {
+					if (nlog++ < 20)
+						printf("EXY namei: %s %s\n", current_proc()->p_comm, cnp->cn_pnbuf);
+					break;
+				}
+		}
+		if (hit) {
+			error = ENOENT;
+			goto error_out;
+		}
+	}
+#endif
 
 #if CONFIG_VOLFS
  	/*

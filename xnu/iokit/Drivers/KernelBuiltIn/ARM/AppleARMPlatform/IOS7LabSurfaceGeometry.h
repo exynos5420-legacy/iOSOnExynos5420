@@ -2,8 +2,16 @@
 #define IOS7LAB_SURFACE_GEOMETRY_H
 #include <stdint.h>
 
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* 2560x1600 panel: full-screen surfaces are 2560 wide, 10240 bytes/row, 16,384,000 bytes */
+enum { IOS7LAB_SURFACE_MAX_WIDTH = 4096, IOS7LAB_SURFACE_MAX_HEIGHT = 4096,
+       IOS7LAB_SURFACE_MAX_ROW_BYTES = 32768 };
+#define IOS7LAB_SURFACE_MAX_BYTES (64U * 1024 * 1024)
+#else
 enum { IOS7LAB_SURFACE_MAX_WIDTH = 2048, IOS7LAB_SURFACE_MAX_HEIGHT = 2048,
        IOS7LAB_SURFACE_MAX_ROW_BYTES = 16384 };
+#define IOS7LAB_SURFACE_MAX_BYTES (16U * 1024 * 1024)
+#endif
 /* Native root initializer writes these five words directly to its limits
  * cache. Alignment fields are masks; native getters add one to each mask. */
 struct IOS7LabSurfaceCapabilities {
@@ -54,8 +62,8 @@ static bool ios7lab_surface_geometry(const IOS7LabSimpleSurfaceRequest *input,
     if (input->memoryAddressLow && input->allocationSize)
         minimumBytes = (uint64_t)output->bytesPerRow * (output->height - 1U) + minimumRow;
     if (!output->allocationSize) output->allocationSize = (uint32_t)((fullRowBytes + 4095) & ~4095ULL);
-    if (fullRowBytes > 16U * 1024 * 1024 || output->allocationSize < minimumBytes ||
-        output->allocationSize > 16U * 1024 * 1024) return false;
+    if (fullRowBytes > IOS7LAB_SURFACE_MAX_BYTES || output->allocationSize < minimumBytes ||
+        output->allocationSize > IOS7LAB_SURFACE_MAX_BYTES) return false;
     if (output->memoryAddressLow &&
         (output->memoryAddressLow < 4096 ||
          (uint64_t)output->memoryAddressLow + output->allocationSize > 0x40000000ULL)) return false;

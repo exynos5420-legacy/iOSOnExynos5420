@@ -510,6 +510,17 @@ void unix_syscall(arm_saved_state_t * state)
 #if defined(BOARD_CONFIG_QSD8250_LEO)
     ios7leo_frontier_bsd_entry(state,code);
 #endif
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    {
+        extern uint32_t exy_sys_count[];
+        if (code < 512)
+            exy_sys_count[code]++;
+        if (code == 368 || code == 116) {
+            extern void exy_sys_key(uint32_t key);
+            exy_sys_key(((uint32_t)p->p_pid << 8) | (code == 116 ? 0xfeU : (state->r[0] & 0xffU)));
+        }
+    }
+#endif
 #if IOS7_COMPAT_PLATFORM
     boolean_t lab_guarded_queue = code == 443 && ios7_compat_vmabi_enabled();
 #endif

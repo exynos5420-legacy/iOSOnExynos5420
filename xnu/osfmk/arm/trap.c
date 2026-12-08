@@ -943,6 +943,22 @@ void sleh_abort(void *context, int reason)
                            arm_ctx->lr, arm_ctx->pc, arm_ctx->cpsr);
                     printf("dyld_all_image_info_addr: 0x%08x   dyld_all_image_info_size: 0x%08x\n",
                             thread->task->all_image_info_addr, thread->task->all_image_info_size);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+                    {   /* user frame chain (r7) for symbolization */
+                        uint32_t fp = arm_ctx->r[7], fr[2];
+                        int i;
+                        printf("EXY fault bt:");
+                        for (i = 0; i < 20 && fp && !(fp & 3); i++) {
+                            if (copyin((user_addr_t)fp, (char *)fr, sizeof(fr)))
+                                break;
+                            printf(" %08x", fr[1]);
+                            if (fr[0] <= fp)
+                                break;
+                            fp = fr[0];
+                        }
+                        printf("\n");
+                    }
+#endif
                 } else {
                     /*
                      * Retry execution of instruction.

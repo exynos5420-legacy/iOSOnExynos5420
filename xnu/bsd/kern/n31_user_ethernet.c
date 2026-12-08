@@ -10,7 +10,7 @@
  *   - Standard Ethernet ifnet (en0/en1, IFT_ETHER, IFNET_FAMILY_ETHERNET, BPF DLT_EN10MB)
  *   - SIOCGIFMEDIA + SIOCSIFFLAGS + KEV_DL_LINK_ON/OFF for configd IPConfiguration DHCP
  */
-#if defined(BOARD_CONFIG_S5L8740_N31)
+#if defined(BOARD_CONFIG_S5L8740_N31) && !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 
 #include <sys/param.h>
 #include <sys/systm.h>

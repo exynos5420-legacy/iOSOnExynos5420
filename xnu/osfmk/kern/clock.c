@@ -437,6 +437,12 @@ clock_set_calendar_microtime(
 	 *	Send host notifications.
 	 */
 	host_notify_calendar_change();
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	{
+		extern void host_notify_calendar_set(void);
+		host_notify_calendar_set();
+	}
+#endif
 	
 #if CONFIG_DTRACE
 	clock_track_calend_nowait();

@@ -1,4 +1,4 @@
-#if defined(BOARD_CONFIG_S5L8740_N31)
+#if defined(BOARD_CONFIG_S5L8740_N31) && !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 /*
  * N31BlockDev.cpp -- Block storage device for N31 (iPod nano 7G).
  *

@@ -140,7 +140,13 @@ unsigned int memorystatus_jetsam_policy_offset_pages_more_free = 0;
 unsigned int memorystatus_jetsam_policy_offset_pages_diagnostic = 0;
 #endif
 
-static memorystatus_jetsam_snapshot_t memorystatus_jetsam_snapshot;
+/* entries[1] is a flexible tail: back it with room for kMaxSnapshotEntries, or the snapshot of a
+ * full iOS 10 process list overruns the globals behind it (seen: domain_proto_mtx -> panic). */
+static struct {
+	memorystatus_jetsam_snapshot_t hdr;
+	memorystatus_jetsam_snapshot_entry_t more[kMaxSnapshotEntries];
+} memorystatus_jetsam_snapshot_storage;
+#define memorystatus_jetsam_snapshot memorystatus_jetsam_snapshot_storage.hdr
 #define memorystatus_jetsam_snapshot_list memorystatus_jetsam_snapshot.entries
 
 static int memorystatus_jetsam_snapshot_list_count = 0;

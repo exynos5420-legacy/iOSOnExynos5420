@@ -1676,7 +1676,14 @@ n31_wq_kevent_maybe_spawn(struct proc *p, struct workqueue *wq)
 {
 	if (wq == NULL || (wq->wq_flags & WQ_EXITING))
 		return;
-	if (wq->wq_kevent_waiters == 0 && wq->wq_kevent_req == 0 && wq->wq_kevent_threads < 4) {
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	/* iOS 10 daemons (lsd) park several kevent threads in blocking handlers that wait for a
+	 * reply delivered as another kevent: a cap of 4 deadlocks them (no thread left to wait). */
+#define N31_WQ_KEVENT_MAX 64
+#else
+#define N31_WQ_KEVENT_MAX 4
+#endif
+	if (wq->wq_kevent_waiters == 0 && wq->wq_kevent_req == 0 && wq->wq_kevent_threads < N31_WQ_KEVENT_MAX) {
 		wq->wq_kevent_threads++;
 		wq->wq_kevent_req++;
 		if (workqueue_run_one(p, wq, TRUE, 3) == FALSE) {
@@ -2856,3 +2863,28 @@ pthread_init(void)
 	psynch_zoneinit();
 #endif /* PSYNCH */
 }
+
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* chagallte debug: workqueue counters of a process */
+void exy_wq_dump(proc_t p);
+void
+exy_wq_dump(proc_t p)
+{
+	struct workqueue *wq = (struct workqueue *)p->p_wqptr;
+	int i;
+
+	if (!wq) {
+		printf("EXY wq %d %s: none\n", p->p_pid, p->p_comm);
+		return;
+	}
+	printf("EXY wq %d %s: n=%u idle=%u sched=%u cons=%u req=%u flags=%x lflags=%x kev(thr=%u wait=%u req=%u mgr=%u)",
+	       p->p_pid, p->p_comm, wq->wq_nthreads, wq->wq_thidlecount, wq->wq_threads_scheduled,
+	       wq->wq_constrained_threads_scheduled, wq->wq_reqcount, wq->wq_flags, wq->wq_lflags,
+	       wq->wq_kevent_threads, wq->wq_kevent_waiters, wq->wq_kevent_req, wq->wq_kevent_mgr_busy);
+	for (i = 0; i < WORKQUEUE_NUMPRIOS; i++)
+		printf(" p%d[r=%u oc=%u conc=%u act=%u sch=%u leg=%u]", i, wq->wq_requests[i], wq->wq_ocrequests[i],
+		       wq->wq_reqconc[i], wq->wq_thactive_count[i] ? wq->wq_thactive_count[i][0] : 0,
+		       wq->wq_thscheduled_count[i] ? wq->wq_thscheduled_count[i][0] : 0, wq->wq_legacy_count[i]);
+	printf("\n");
+}
+#endif

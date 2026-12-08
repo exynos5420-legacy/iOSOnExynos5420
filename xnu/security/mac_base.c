@@ -2197,7 +2197,16 @@ done:
 		if (uap->call == 0 || uap->call == 1 || uap->call == 7 || uap->call == 8) {
 			return (0);
 		}
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+		/* iOS 10 sandbox_init (named profile apply): no Sandbox policy here, report success */
+		if (uap->call == 22 && ios7_compat_ios_ver() >= 10)
+			return (0);
+#endif
 	}
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	if (strcmp(target, "Sandbox") == 0)
+		printf("EXY sandbox: pid=%d %s call=%d -> %d\n", p->p_pid, p->p_comm, uap->call, error);
+#endif
 #endif
 	return (error);
 }

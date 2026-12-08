@@ -184,7 +184,8 @@ const mach_trap_t	mach_trap_table[MACH_TRAP_TABLE_COUNT] = {
 /* 41 */	MACH_TRAP(kern_invalid, 0, NULL, NULL),
 /* 42 */	MACH_TRAP(kern_invalid, 0, NULL, NULL),
 #endif
-#if	!defined(CONFIG_EMBEDDED)
+/* chagallte builds DEVELOPMENT without config_embedded: iOS 10 libdispatch needs trap 43 */
+#if	!defined(CONFIG_EMBEDDED) && !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 /* 43 */	MACH_TRAP(map_fd, 5, munge_wwwww, munge_ddddd),
 #elif IOS7_COMPAT_PLATFORM
 /* 43 */	MACH_TRAP(n31_mach_generate_activity_id_trap, 3, NULL, NULL),

@@ -764,6 +764,13 @@ conslog_putc(
 {
 	if ((debug_mode && !disable_debug_output) || !disableConsoleOutput)
 		cnputc(c);
+#if BOARD_CONFIG_EXYNOS5420_CHAGALL
+	else {
+		/* console off (no -v): still feed the exy_log RAM ring (cnputc tees when on) */
+		extern void exy_putc(char);
+		exy_putc(c);
+	}
+#endif
 
 #ifdef	MACH_BSD
 	if (debug_mode == 0)
@@ -777,6 +784,12 @@ cons_putc_locked(
 {
 	if ((debug_mode && !disable_debug_output) || !disableConsoleOutput)
 		cnputc(c);
+#if BOARD_CONFIG_EXYNOS5420_CHAGALL
+	else {
+		extern void exy_putc(char);
+		exy_putc(c);
+	}
+#endif
 }
 
 int

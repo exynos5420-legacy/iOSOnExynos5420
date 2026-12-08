@@ -197,7 +197,7 @@ bsd_startupearly(void)
 			 * but can be smaller or larger. 
 			 */
 			desiredvnodes  = (sane_size/65536) + 1024;
-#if defined(BOARD_CONFIG_S5L8740_N31)
+#if defined(BOARD_CONFIG_S5L8740_N31) && !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 			/* On 64 MiB N31, 2016 vnodes + HFS cnodes + namecache consumes >1 MiB wired RAM. */
 			if (desiredvnodes > 512)
 				desiredvnodes = 512;

@@ -8,7 +8,7 @@
  *   - /dev/btwake  (open = wake pin high, close = wake pin low)
  *   - /dev/btreset (open = assert chip reset, close = release chip reset)
  */
-#if defined(BOARD_CONFIG_S5L8740_N31)
+#if defined(BOARD_CONFIG_S5L8740_N31) && !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 
 #include <sys/param.h>
 #include <sys/systm.h>

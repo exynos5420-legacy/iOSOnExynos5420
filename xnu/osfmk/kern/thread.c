@@ -1855,3 +1855,215 @@ void dtrace_thread_bootstrap(void)
 
 }
 #endif /* CONFIG_DTRACE */
+
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* chagallte debug: dump every thread of a task (user regs + frame chain + wait event) */
+extern kern_return_t copyinmap(vm_map_t, vm_map_offset_t, void *, vm_size_t);
+void exy_dump_task_threads(task_t task, const char *why);
+void
+exy_dump_task_threads(task_t task, const char *why)
+{
+	thread_t th;
+	int n = 0;
+
+	if (task == TASK_NULL)
+		return;
+	task_lock(task);
+	queue_iterate(&task->threads, th, thread_t, task_threads) {
+		const arm_saved_state_t *u = th->machine.uss;
+		uint32_t fp, fr[2];
+		int i;
+
+		printf("EXY thr[%d] %s tid=%llu state=0x%x wait=%p",
+		       n++, why, th->thread_id, th->state, (void *)th->wait_event);
+		if (u) {
+			printf(" pc=%08x lr=%08x r0=%08x r1=%08x bt:", u->pc, u->lr, u->r[0], u->r[1]);
+			fp = u->r[7];
+			for (i = 0; i < 20 && fp && !(fp & 3); i++) {
+				if (copyinmap(task->map, (vm_map_offset_t)fp, fr, sizeof(fr)) != KERN_SUCCESS)
+					break;
+				printf(" %08x", fr[1]);
+				if (fr[0] <= fp)
+					break;
+				fp = fr[0];
+			}
+		}
+		printf("\n");
+	}
+	task_unlock(task);
+}
+#endif
+
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* chagallte debug: total CPU time of a task in ms (dead + live threads) */
+uint32_t exy_task_cpu_ms(task_t task);
+uint32_t
+exy_task_cpu_ms(task_t task)
+{
+	thread_t th;
+	uint64_t t;
+
+	if (task == TASK_NULL)
+		return 0;
+	task_lock(task);
+	t = task->total_user_time + task->total_system_time;
+	queue_iterate(&task->threads, th, thread_t, task_threads) {
+		t += timer_grab(&th->user_timer) + timer_grab(&th->system_timer);
+	}
+	task_unlock(task);
+	return (uint32_t)(t / 24000ULL);
+}
+#endif
+
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* chagallte debug: tick profiler (who is on CPU0 at each MCT tick) */
+extern int proc_pid(void *);
+extern void proc_name(int pid, char *buf, int size);
+extern void *get_bsdtask_info(task_t);
+struct exy_prof_ent { int pid; uint32_t u, s; };
+static struct exy_prof_ent exy_prof[64];
+static uint32_t exy_prof_idle, exy_prof_drop;
+uint32_t exy_sys_count[512];
+static struct exy_kpc_ent2 { uint32_t key, n; } exy_skey[128];
+void exy_sys_key(uint32_t key);
+void
+exy_sys_key(uint32_t key)
+{
+	uint32_t h = (key * 2654435761U) >> 25, k;
+	for (k = 0; k < 8; k++, h = (h + 1) & 127U) {
+		if (exy_skey[h].key == key && exy_skey[h].n) { exy_skey[h].n++; return; }
+		if (!exy_skey[h].n) { exy_skey[h].key = key; exy_skey[h].n = 1; return; }
+	}
+}
+struct exy_kpc_ent { uint32_t pc, n; };
+static struct exy_kpc_ent exy_kpc[512];
+static uint32_t exy_kpc_drop;
+void exy_prof_sample(arm_saved_state_t *r);
+void exy_prof_dump(void);
+void
+exy_prof_sample(arm_saved_state_t *r)
+{
+	thread_t th = current_thread();
+	int pid, i, user;
+
+	if (th == THREAD_NULL)
+		return;
+	if (th == current_processor()->idle_thread) {
+		exy_prof_idle++;
+		return;
+	}
+	if (th->task == kernel_task || th->task == TASK_NULL) {
+		pid = 0;
+	} else {
+		void *bp = get_bsdtask_info(th->task);
+		pid = bp ? proc_pid(bp) : -2;
+	}
+	user = r && (r->cpsr & 0x1fU) == 0x10U;
+	for (i = 0; i < 64; i++) {
+		if (exy_prof[i].pid == pid && (exy_prof[i].u || exy_prof[i].s))
+			break;
+		if (!exy_prof[i].u && !exy_prof[i].s) {
+			exy_prof[i].pid = pid;
+			break;
+		}
+	}
+	if (i == 64) {
+		exy_prof_drop++;
+		return;
+	}
+	if (user) {
+		exy_prof[i].u++;
+	} else {
+		uint32_t pc = r ? (r->pc & ~0xfU) : 0, h = (pc >> 4) & 511U, k;
+		exy_prof[i].s++;
+		for (k = 0; k < 8; k++, h = (h + 1) & 511U) {
+			if (exy_kpc[h].pc == pc) { exy_kpc[h].n++; break; }
+			if (!exy_kpc[h].n) { exy_kpc[h].pc = pc; exy_kpc[h].n = 1; break; }
+		}
+		if (k == 8)
+			exy_kpc_drop++;
+	}
+}
+void
+exy_prof_dump(void)
+{
+	struct exy_prof_ent c[64];
+	uint32_t idle, drop;
+	char nm[20];
+	int i, j, k;
+	boolean_t e = ml_set_interrupts_enabled(FALSE);
+
+	memcpy(c, exy_prof, sizeof(c));
+	bzero(exy_prof, sizeof(exy_prof));
+	idle = exy_prof_idle; drop = exy_prof_drop;
+	exy_prof_idle = exy_prof_drop = 0;
+	ml_set_interrupts_enabled(e);
+	printf("EXY PROF: idle=%u drop=%u", idle, drop);
+	for (k = 0; k < 12; k++) {
+		j = -1;
+		for (i = 0; i < 64; i++)
+			if ((c[i].u || c[i].s) && (j < 0 || c[i].u + c[i].s > c[j].u + c[j].s))
+				j = i;
+		if (j < 0)
+			break;
+		nm[0] = 0;
+		if (c[j].pid > 0)
+			proc_name(c[j].pid, nm, sizeof(nm));
+		printf(" %s(%d)=%u/%u", c[j].pid == 0 ? "kernel" : nm, c[j].pid, c[j].u, c[j].s);
+		c[j].u = c[j].s = 0;
+	}
+	printf("\n");
+	{
+		static struct exy_kpc_ent kc[512];
+		static uint32_t sc[512];
+		e = ml_set_interrupts_enabled(FALSE);
+		memcpy(kc, exy_kpc, sizeof(kc)); bzero(exy_kpc, sizeof(exy_kpc));
+		memcpy(sc, exy_sys_count, sizeof(sc)); bzero(exy_sys_count, sizeof(exy_sys_count));
+		drop = exy_kpc_drop; exy_kpc_drop = 0;
+		ml_set_interrupts_enabled(e);
+		printf("EXY KPC: drop=%u", drop);
+		for (k = 0; k < 24; k++) {
+			j = -1;
+			for (i = 0; i < 512; i++)
+				if (kc[i].n && (j < 0 || kc[i].n > kc[j].n))
+					j = i;
+			if (j < 0)
+				break;
+			printf(" %08x=%u", kc[j].pc, kc[j].n);
+			kc[j].n = 0;
+		}
+		{
+			static struct exy_kpc_ent2 kk[128];
+			e = ml_set_interrupts_enabled(FALSE);
+			memcpy(kk, exy_skey, sizeof(kk)); bzero(exy_skey, sizeof(exy_skey));
+			ml_set_interrupts_enabled(e);
+			printf("\nEXY SKEY:");
+			for (k = 0; k < 12; k++) {
+				j = -1;
+				for (i = 0; i < 128; i++)
+					if (kk[i].n && (j < 0 || kk[i].n > kk[j].n))
+						j = i;
+				if (j < 0)
+					break;
+				nm[0] = 0;
+				proc_name((int)(kk[j].key >> 8), nm, sizeof(nm));
+				printf(" %s(%u)/%s%u=%u", nm, kk[j].key >> 8, (kk[j].key & 0xff) == 0xfe ? "gtod" : "wq",
+				       (kk[j].key & 0xff) == 0xfe ? 0 : (kk[j].key & 0xff), kk[j].n);
+				kk[j].n = 0;
+			}
+		}
+		printf("\nEXY SYS:");
+		for (k = 0; k < 16; k++) {
+			j = -1;
+			for (i = 0; i < 512; i++)
+				if (sc[i] && (j < 0 || sc[i] > sc[j]))
+					j = i;
+			if (j < 0)
+				break;
+			printf(" %d=%u", j, sc[j]);
+			sc[j] = 0;
+		}
+		printf("\n");
+	}
+}
+#endif

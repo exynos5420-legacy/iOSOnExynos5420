@@ -195,6 +195,7 @@ bsd/miscfs/devfs/devfs_vnops.c		optional devfs
 bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
 
 bsd/kern/decmpfs.c			standard
+bsd/kern/decmpfs_zlib.c			standard
 
 bsd/net/bpf.c				optional bpfilter
 bsd/net/bpf_filter.c			optional bpfilter

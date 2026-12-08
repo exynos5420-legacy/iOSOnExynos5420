@@ -31,7 +31,12 @@
 #define	_MACH_HOST_NOTIFY_H_
 
 #define HOST_NOTIFY_CALENDAR_CHANGE		0
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+#define HOST_NOTIFY_CALENDAR_SET		1	/* iOS 10: explicit settimeofday, reply id 951 */
+#define HOST_NOTIFY_TYPE_MAX			1
+#else
 #define HOST_NOTIFY_TYPE_MAX			0
+#endif
 
 #define HOST_CALENDAR_CHANGED_REPLYID	950
 

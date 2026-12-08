@@ -50,9 +50,12 @@ iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7LeoHFSFile.cpp optional iok
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/leo_sdcc.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/fat_locator.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/N31BlockDev.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/Exynos5420Emmc.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/n31_usb_blk.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/n31_nand.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/N31PMU.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/n31_mbx_hw.c standard
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/AppleMBXDevice.cpp optional iokitcpp
 iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/N31Peripherals.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/ExynosMali.cpp optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/ExynosBattery.cpp optional iokitcpp

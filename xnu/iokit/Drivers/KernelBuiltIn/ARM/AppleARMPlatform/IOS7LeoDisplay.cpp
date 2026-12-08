@@ -248,6 +248,32 @@ struct IOS7LabOffscreenSurface {
 };
 
 static IOS7LabOffscreenSurface offscreenSurfaces[IOS7LAB_MAX_OFFSCREEN];
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* iOS 10 IOSurface values (set 9 / get 10 / remove 11). The client caches IOSurfaceCopyAllValues
+ * against the shared info page: +0x10 values seed, +0x18 serialized size (0 = no values -> NULL,
+ * which CoreVideo's CVPixelBufferCreateWithIOSurface does not survive). */
+struct ExySurfValues { uint32_t id; uint32_t seed; OSDictionary *dict; };
+static ExySurfValues gExySurfValues[IOS7LAB_MAX_OFFSCREEN + 1];
+static ExySurfValues *exy_values_slot(uint32_t id, bool create)
+{
+    ExySurfValues *freeSlot = 0;
+    for (unsigned i = 0; i <= IOS7LAB_MAX_OFFSCREEN; ++i) {
+        if (gExySurfValues[i].id == id) return &gExySurfValues[i];
+        if (!gExySurfValues[i].id && !freeSlot) freeSlot = &gExySurfValues[i];
+    }
+    if (!create || !freeSlot) return 0;
+    freeSlot->id = id; freeSlot->seed = 1; freeSlot->dict = OSDictionary::withCapacity(4);
+    if (!freeSlot->dict) { freeSlot->id = 0; return 0; }
+    return freeSlot;
+}
+static void exy_values_drop(uint32_t id)
+{
+    ExySurfValues *v = id ? exy_values_slot(id, false) : 0;
+    if (!v) return;
+    if (v->dict) v->dict->release();
+    bzero(v, sizeof(*v));
+}
+#endif
 static uint32_t nextOffscreenSurfaceID = 1;
 static uint32_t offscreenHeapBytes;
 #if defined(BOARD_CONFIG_S5L8740_N31)
@@ -262,14 +288,24 @@ struct N31ZcPoolSlot {
     uint32_t size;
     bool inUse;
 };
-static N31ZcPoolSlot gN31ZcPool[2];
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+#define N31_ZC_SLOTS 3
+#else
+#define N31_ZC_SLOTS 2
+#endif
+static N31ZcPoolSlot gN31ZcPool[N31_ZC_SLOTS];
 
 static void n31_zc_pool_init(void)
 {
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    /* chagallte: full-screen 2560x1600 BGRA scanout buffers, FIMD scans them out directly */
+    const uint32_t sz = (leoRow * leoHeight + 4095U) & ~4095U;
+#else
     if (leoWidth != 240U || leoHeight != 432U || ios7_compat_ios_ver() < 5)
         return;
     const uint32_t sz = (240U * 432U * 4U + 4095U) & ~4095U; /* 417,792 B (102 pages) */
-    for (unsigned s = 0; s < 2; ++s) {
+#endif
+    for (unsigned s = 0; s < N31_ZC_SLOTS; ++s) {
         if (gN31ZcPool[s].buf) continue;
         IOBufferMemoryDescriptor *b = IOBufferMemoryDescriptor::withOptions(
             kIODirectionInOut | kIOMemoryKernelUserShared | kIOMemoryPhysicallyContiguous,
@@ -297,7 +333,7 @@ static void n31_zc_pool_init(void)
 static void n31_zc_pool_release_locked(IOMemoryDescriptor *pixels)
 {
     if (!pixels) return;
-    for (unsigned s = 0; s < 2; ++s) {
+    for (unsigned s = 0; s < N31_ZC_SLOTS; ++s) {
         if (gN31ZcPool[s].buf == pixels) {
             gN31ZcPool[s].inUse = false;
             return;
@@ -474,7 +510,9 @@ static bool ios7lab_primary_ready(void)
                 physAddr = (uint32_t)segPhys;
             }
         }
-    } else {
+    } else
+#if !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    {
         /* Scaled mode: allocate one cached physically-contiguous 240x432 staging FB so SWAR
          * downscale writes to L1 write-back RAM (~2 ms) instead of uncached Device MMIO (~27 ms)! */
         static IOBufferMemoryDescriptor *sScaleStage = 0;
@@ -494,6 +532,9 @@ static bool ios7lab_primary_ready(void)
             }
         }
     }
+#else
+    { /* chagallte: native mode, the backend copies the primary into the FIMD buffer */ }
+#endif
 #endif
     if (!pixels) {
         pixels = IOBufferMemoryDescriptor::withOptions(
@@ -513,6 +554,9 @@ static bool ios7lab_primary_ready(void)
 
     bzero(control->getBytesNoCopy(), 4096);
     ((uint32_t *)control->getBytesNoCopy())[1] = 1; /* iOS 10 seed @ +4 */
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    if (ios7_compat_ios_ver() >= 10) { ((uint32_t *)control->getBytesNoCopy())[0x18 / 4] = 0x100; ((uint32_t *)control->getBytesNoCopy())[0x10 / 4] = 1; }
+#endif
     ((uint32_t *)control->getBytesNoCopy())[2] = 1; /* iOS 3-9 seed @ +8 */
     primaryPixels = pixels;
     primaryControl = control;
@@ -528,6 +572,22 @@ static bool ios7lab_primary_ready(void)
 extern "C" void n31_display_set_power(int on);
 static uint64_t gN31LastSwapEndNs = 0;
 #endif
+
+/* Software vsync period in us. chagallte: CPU-rendered 2560x1600, default 30 Hz (boot-arg exy_hz). */
+static uint32_t exy_vsync_us(void)
+{
+    static uint32_t us;
+    if (!us) {
+        uint32_t hz = 60;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+        hz = 30;
+        uint32_t a = 0;
+        if (PE_parse_boot_argn("exy_hz", &a, sizeof(a)) && a >= 5 && a <= 60) hz = a;
+#endif
+        us = 1000000U / hz;
+    }
+    return us;
+}
 
 static IOReturn ios7lab_present_owned_scanout(uint32_t id)
 {
@@ -742,6 +802,9 @@ static void ios7lab_drop_offscreen_ref(uint32_t id)
             if (!surface->scanoutPhysical) offscreenHeapBytes -= surface->chargedBytes;
 #if defined(BOARD_CONFIG_S5L8740_N31)
             n31_zc_pool_release_locked(surface->pixels);
+#endif
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+            exy_values_drop(id);
 #endif
             bzero(surface, sizeof(*surface));
         }
@@ -1317,11 +1380,16 @@ IOReturn IOS7LabSurfaceClient::createSurface(const IOS7LabSimpleSurfaceRequest *
         if (offscreenSurfaces[i].id) continue;
         if (!userBuffer) {
 #if defined(BOARD_CONFIG_S5L8740_N31)
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+            if (geometry->width == leoWidth && geometry->height == leoHeight &&
+                geometry->bytesPerRow == leoRow) {
+#else
             if (leoWidth == 240U && leoHeight == 432U &&
                 geometry->width == 240U && geometry->height == 432U &&
                 (geometry->bytesPerRow == 960U || geometry->bytesPerRow == 480U)) {
+#endif
                 /* First try pre-reserved physically-contiguous zero-copy scanout pool */
-                for (unsigned s = 0; s < 2; ++s) {
+                for (unsigned s = 0; s < N31_ZC_SLOTS; ++s) {
                     if (gN31ZcPool[s].buf && !gN31ZcPool[s].inUse &&
                         geometry->allocationSize <= gN31ZcPool[s].size) {
                         gN31ZcPool[s].inUse = true;
@@ -1379,6 +1447,9 @@ IOReturn IOS7LabSurfaceClient::createSurface(const IOS7LabSimpleSurfaceRequest *
         bzero((void *)kernelControl->getAddress(), 4096);
         ((uint32_t *)kernelControl->getAddress())[1] = 1;
         ((uint32_t *)kernelControl->getAddress())[2] = 1;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+        if (ios7_compat_ios_ver() >= 10) { ((uint32_t *)kernelControl->getAddress())[0x18 / 4] = 0x100; ((uint32_t *)kernelControl->getAddress())[0x10 / 4] = 1; }
+#endif
         do { ++nextOffscreenSurfaceID; } while (nextOffscreenSurfaceID <= primarySurfaceID);
         id = nextOffscreenSurfaceID;
         offscreenSurfaces[i].id = id;
@@ -1547,6 +1618,164 @@ IOReturn IOS7LabSurfaceClient::describe(IOExternalMethodArguments *args)
     return kIOReturnSuccess;
 }
 
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+static volatile uint32_t *exy_surface_info(uint32_t id)
+{
+    if (id == primarySurfaceID && primaryControl) return (volatile uint32_t *)primaryControl->getBytesNoCopy();
+    for (unsigned i = 0; i < IOS7LAB_MAX_OFFSCREEN; ++i)
+        if (offscreenSurfaces[i].id == id && offscreenSurfaces[i].kernelControl)
+            return (volatile uint32_t *)offscreenSurfaces[i].kernelControl->getAddress();
+    return 0;
+}
+
+static uint32_t exy_values_serialized_size(OSDictionary *d)
+{
+    if (!d || !d->getCount()) return 0;
+    OSSerialize *ser = OSSerialize::withCapacity(4096);
+    if (!ser) return 0;
+    uint32_t n = d->serialize(ser) ? ser->getLength() + 8U : 0;
+    ser->release();
+    return n;
+}
+
+static IOReturn exyValuesMethod(uint32_t selector, IOExternalMethodArguments *args)
+{
+    static unsigned logs;
+    const uint8_t *in = (const uint8_t *)args->structureInput;
+    uint32_t inSize = args->structureInputSize;
+    uint32_t id = *(const uint32_t *)in;
+    IOReturn r = kIOReturnSuccess;
+
+    IOLockLock(primaryLock);
+    volatile uint32_t *info = exy_surface_info(id);
+    if (!info) { IOLockUnlock(primaryLock); return kIOReturnNotFound; }
+    ExySurfValues *v = exy_values_slot(id, selector == 9);
+    bool changed = false;
+
+    if (selector == 9) {                       /* set: {id, pad, serialized [value, key, ...] or dict} */
+        OSString *err = 0;
+        OSObject *obj = v ? OSUnserializeXMLWithSize((const char *)in + 8, inSize - 8, &err) : 0;
+        if (err) err->release();
+        OSArray *arr = OSDynamicCast(OSArray, obj);
+        OSDictionary *dict = OSDynamicCast(OSDictionary, obj);
+        if (arr) {
+            for (unsigned i = 0; i < arr->getCount(); ++i) {
+                OSDictionary *d = OSDynamicCast(OSDictionary, arr->getObject(i));
+                if (d) { v->dict->merge(d); changed = true; }
+            }
+            if (logs < 12 && arr->getCount() >= 2)
+                IOLog("EXY surf values: arr n=%u [0]=%s [1]=%s\n", arr->getCount(),
+                      arr->getObject(0)->getMetaClass()->getClassName(), arr->getObject(1)->getMetaClass()->getClassName());
+            for (unsigned i = 0; i + 1 < arr->getCount(); i += 2) {
+                OSString *k = OSDynamicCast(OSString, arr->getObject(i + 1));
+                OSSymbol *sk = OSDynamicCast(OSSymbol, arr->getObject(i + 1));
+                if (sk) { v->dict->setObject(sk, arr->getObject(i)); changed = true; }
+                else if (k) { v->dict->setObject(k, arr->getObject(i)); changed = true; }
+            }
+        } else if (dict) {
+            v->dict->merge(dict); changed = true;
+        } else {
+            r = kIOReturnBadArgument;
+        }
+        if (logs++ < 12)
+            IOLog("EXY surf values: set id=%u type=%s n=%u r=%x\n", id,
+                  obj ? obj->getMetaClass()->getClassName() : "null", v && v->dict ? v->dict->getCount() : 0, r);
+        if (obj) obj->release();
+        if (args->structureOutput && args->structureOutputSize == 4U) *(uint32_t *)args->structureOutput = 1U;
+    } else if (selector == 11) {               /* remove: {id, pad, key} */
+        if (v && v->dict) {
+            char key[128]; uint32_t n = inSize - 8 < sizeof(key) - 1 ? inSize - 8 : sizeof(key) - 1;
+            memcpy(key, in + 8, n); key[n] = 0;
+            if (v->dict->getObject(key)) { v->dict->removeObject(key); changed = true; }
+        }
+        if (args->structureOutput && args->structureOutputSize == 4U) *(uint32_t *)args->structureOutput = 1U;
+    } else {                                   /* get: {id, pad, key or ""} -> {8B hdr, serialized} */
+        OSObject *what = 0;
+        char key[128]; uint32_t n = inSize - 8 < sizeof(key) - 1 ? inSize - 8 : sizeof(key) - 1;
+        memcpy(key, in + 8, n); key[n] = 0;
+        if (!v && !key[0]) {                   /* every surface has CreationProperties on iOS */
+            v = exy_values_slot(id, true);
+            OSDictionary *cp = v ? OSDictionary::withCapacity(1) : 0;
+            if (cp) { v->dict->setObject("CreationProperties", cp); cp->release(); }
+        }
+        if (v && v->dict) what = key[0] ? v->dict->getObject(key) : (OSObject *)v->dict;
+        uint32_t cap = args->structureOutputSize;
+        args->structureOutputSize = 0;
+        if (what && args->structureOutput && cap >= 8U) {
+            OSSerialize *ser = OSSerialize::withCapacity(4096);
+            if (ser && what->serialize(ser)) {
+                uint32_t len = ser->getLength();
+                if (len + 8U > cap) {
+                    r = kIOReturnNoSpace;
+                } else {
+                    bzero(args->structureOutput, 8);
+                    memcpy((uint8_t *)args->structureOutput + 8, ser->text(), len);
+                    args->structureOutputSize = len + 8U;
+                }
+            }
+            if (ser) ser->release();
+        }
+        if (logs++ < 12)
+            IOLog("EXY surf values: get id=%u key='%s' found=%d out=%u r=%x\n", id, key, what != 0,
+                  (unsigned)args->structureOutputSize, r);
+    }
+    if (changed && v) {
+        v->seed++;
+        info[0x10 / 4] = v->seed;
+        info[0x18 / 4] = exy_values_serialized_size(v->dict);
+    }
+    IOLockUnlock(primaryLock);
+    return r;
+}
+
+/* Large in/out (> 4 KiB) arrives as memory descriptors: bounce through kernel buffers. */
+static IOReturn exyValuesMethodDesc(uint32_t selector, IOExternalMethodArguments *args)
+{
+    IOExternalMethodArguments a = *args;
+    void *inBuf = 0, *outBuf = 0;
+    uint32_t inLen = 0, outCap = 0;
+    IOReturn r;
+    if (args->structureInputDescriptor) {
+        inLen = (uint32_t)args->structureInputDescriptor->getLength();
+        if (inLen < 8 || inLen > (1U << 20) || !(inBuf = IOMalloc(inLen))) return kIOReturnNoMemory;
+        if (args->structureInputDescriptor->prepare(kIODirectionOut) != kIOReturnSuccess) {
+            IOFree(inBuf, inLen);
+            return kIOReturnVMError;
+        }
+        args->structureInputDescriptor->readBytes(0, inBuf, inLen);
+        args->structureInputDescriptor->complete(kIODirectionOut);
+        a.structureInput = inBuf; a.structureInputSize = inLen; a.structureInputDescriptor = 0;
+    }
+    if (args->structureOutputDescriptor) {
+        outCap = (uint32_t)args->structureOutputDescriptor->getLength();
+        if (outCap > (1U << 20) || !(outBuf = IOMalloc(outCap ? outCap : 1))) {
+            if (inBuf) IOFree(inBuf, inLen);
+            return kIOReturnNoMemory;
+        }
+        a.structureOutput = outBuf; a.structureOutputSize = outCap; a.structureOutputDescriptor = 0;
+    }
+    if (!a.structureInput || a.structureInputSize < 8) r = kIOReturnBadArgument;
+    else r = exyValuesMethod(selector, &a);
+    if (outBuf) {
+        if (r == kIOReturnSuccess && a.structureOutputSize) {
+            IOMemoryDescriptor *od = args->structureOutputDescriptor;
+            if (od->prepare(kIODirectionIn) == kIOReturnSuccess) {
+                od->writeBytes(0, outBuf, a.structureOutputSize);
+                od->complete(kIODirectionIn);
+            } else {
+                r = kIOReturnVMError;
+            }
+        }
+        args->structureOutputDescriptorSize = a.structureOutputSize;
+        IOFree(outBuf, outCap ? outCap : 1);
+    } else {
+        args->structureOutputSize = a.structureOutputSize;
+    }
+    if (inBuf) IOFree(inBuf, inLen);
+    return r;
+}
+#endif
+
 IOReturn IOS7LabSurfaceClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
     IOExternalMethodDispatch *, OSObject *, void *)
 {
@@ -1555,6 +1784,11 @@ IOReturn IOS7LabSurfaceClient::externalMethod(uint32_t selector, IOExternalMetho
     if (n31_debug_enabled() && logs++ < 96)
         IOLog("IOS7LAB surface method=%u scalar-in=%u struct-in=%u scalar-out=%u struct-out=%u\n",
               selector, args->scalarInputCount, args->structureInputSize, args->scalarOutputCount, args->structureOutputSize);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    if (selector >= 9 && selector <= 11 && ios7_compat_ios_ver() >= 10 && !args->scalarInputCount &&
+        (args->structureInputDescriptor || args->structureOutputDescriptor))
+        return exyValuesMethodDesc(selector, args);
+#endif
     if (args->structureInputDescriptor || args->structureOutputDescriptor) return kIOReturnUnsupported;
     IOReturn result = kIOReturnUnsupported;
     IOLockLock(mappingLock);
@@ -1692,6 +1926,11 @@ IOReturn IOS7LabSurfaceClient::externalMethod(uint32_t selector, IOExternalMetho
         input.allocationSize = w[1];
         if (ios7lab_surface_geometry(&input, &geometry))
             result = createSurface(&geometry, args);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    } else if (selector >= 9 && selector <= 11 && ios7_compat_ios_ver() >= 10 &&
+               !args->scalarInputCount && args->structureInput && args->structureInputSize >= 8) {
+        result = exyValuesMethod(selector, args);
+#endif
     } else if ((selector == 9 || selector == 11) && !args->scalarInputCount &&
                args->structureInput && args->structureInputSize >= 4 &&
                !args->scalarOutputCount && !args->structureOutputSize) {
@@ -2096,7 +2335,7 @@ bool IOS7LabFramebufferClient::initWithTask(task_t task, void *security,
         /* Genuine RT Time-Constraint policy (tight 1.0ms constraint) so 60 Hz VSync
          * fires with <30us jitter even while SpringBoard RenderServer is active. */
         AbsoluteTime p_abs, c_abs, x_abs;
-        nanoseconds_to_absolutetime(16666667ULL, &p_abs);
+        nanoseconds_to_absolutetime((uint64_t)exy_vsync_us() * 1000ULL, &p_abs);
         nanoseconds_to_absolutetime(250000ULL, &c_abs);
         nanoseconds_to_absolutetime(500000ULL, &x_abs);
         uint64_t p64 = 0, c64 = 0, x64 = 0;
@@ -2151,7 +2390,7 @@ IOReturn IOS7LabFramebufferClient::applyVsyncTimer(bool enabled,uint64_t generat
     IOReturn result=kIOReturnSuccess;
     if(enabled){
         AbsoluteTime intervalTime;
-        clock_interval_to_absolutetime_interval(16667, NSEC_PER_USEC, &intervalTime);
+        clock_interval_to_absolutetime_interval(exy_vsync_us(), NSEC_PER_USEC, &intervalTime);
         uint64_t interval = __OSAbsoluteTime(intervalTime);
         uint64_t now = mach_absolute_time();
 #if defined(BOARD_CONFIG_S5L8740_N31)
@@ -2274,7 +2513,7 @@ void IOS7LabFramebufferClient::emitVsyncGated(IOTimerEventSource *sender)
     OSAsyncReference64 reference;
     uint64_t now = mach_absolute_time();
     AbsoluteTime intervalTime;
-    clock_interval_to_absolutetime_interval(16667, NSEC_PER_USEC, &intervalTime);
+    clock_interval_to_absolutetime_interval(exy_vsync_us(), NSEC_PER_USEC, &intervalTime);
     uint64_t interval = __OSAbsoluteTime(intervalTime);
     /* Guarantee reported VSync timestamp advances by >= interval (60.000 Hz) even if
      * Timer B's 1 ms tick fires 1..999 us early; otherwise QuartzCore display server
@@ -3068,7 +3307,11 @@ IOReturn IOS7LabFramebufferClient::performExternalMethod(uint32_t selector,
     if (selector == 28 && !args->scalarInputCount && !args->structureInputSize &&
         args->scalarOutput && args->scalarOutputCount == 1 && !args->structureOutputSize) {
         /* IOMobileFramebufferGetDotPitch: 163 DPI (1x non-Retina) for 240x432 Nano 7G LCD */
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+        args->scalarOutput[0] = 288;   /* 2560x1600 on 10.5" */
+#else
         args->scalarOutput[0] = 163;
+#endif
         return kIOReturnSuccess;
     }
     if (selector == 3 && args->scalarInputCount == 2 && !args->structureInputSize &&
@@ -3206,6 +3449,17 @@ void ios7leo_register_display(IOService *platform)
             leoRow = leoWidth * leoPrimaryBpe;
             offscreenPixelBytes = leoWidth * leoHeight * leoPrimaryBpe;
         }
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+        /* chagallte: native landscape FIMD1 panel mode (2560x1600 BGRA, display-scale 2 =
+         * 1280x800 points), as the iOS 9 port. No rotation, no borders. */
+        leoWidth = (uint32_t)PE_state.video.v_width;
+        leoHeight = (uint32_t)PE_state.video.v_height;
+        leoPrimaryFmt = 0x42475241U;
+        leoPrimaryBpe = 4U;
+        leoRow = (uint32_t)PE_state.video.v_rowBytes;
+        offscreenPixelBytes = leoRow * leoHeight;
+        native_res = 1;
+#endif
         IOLog("N31 display mode: %ux%u (row=%u bytes=%u fmt=0x%08x bpe=%u native=%d)\n",
               leoWidth, leoHeight, leoRow, offscreenPixelBytes, leoPrimaryFmt, leoPrimaryBpe, native_res ? 1 : 0);
     }
@@ -3243,11 +3497,19 @@ void ios7leo_register_display(IOService *platform)
 #endif
     uint64_t managed=sane_size>>12,freePages=vm_page_free_count;
     uint64_t guard=(managed>>2)+(uint64_t)vm_page_free_reserved+vm_page_free_target;
-    if(freePages<=guard)return;
+    if(freePages<=guard){IOLog("Leo display: no room (free=%llu guard=%llu)\n",freePages,guard);return;}
     uint64_t budget=(managed>>3)*4096U,available=((freePages-guard)/2U)*4096U;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    /* 2560x1600x4 = 16 MiB per full-screen surface: allow a swapchain plus layers */
+    if(budget>available)budget=available;if(budget>256U*1024U*1024U)budget=256U*1024U*1024U;
+#else
     if(budget>available)budget=available;if(budget>16U*1024U*1024U)budget=16U*1024U*1024U;
+#endif
     displayBudget=(uint32_t)budget;
-    if(displayBudget<offscreenPixelBytes+4096U+65536U || !ios7lab_primary_ready())return;
+    if(displayBudget<offscreenPixelBytes+4096U+65536U || !ios7lab_primary_ready()){
+        IOLog("Leo display: primary not ready (budget=%u need=%u free=%u)\n",displayBudget,offscreenPixelBytes+4096U+65536U,(unsigned)vm_page_free_count);
+        return;
+    }
 #if defined(BOARD_CONFIG_S5L8740_N31)
     n31_zc_pool_init();
 #endif
@@ -3271,7 +3533,11 @@ void ios7leo_register_display(IOService *platform)
     surfaces->setName("IOCoreSurfaceRoot");surfaces->setProperty("IOS7LabBackend","Leo owned BGRA CPU surface / real MDP RGB565");
     display->setName("IOS7LeoMDP31");display->setProperty("IOS7LabBackend","HTC Leo MDP31/MDDI native RGB565");
     if (ios_ver_disp >= 8) {
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+        uint32_t scale = 2U;           /* retina iPad UI: 1280x800 points on 2560x1600 */
+#else
         uint32_t scale = 1U;
+#endif
         uint32_t rot = 0U;
         OSData *scaleData = OSData::withBytes(&scale, sizeof(scale));
         OSData *rotData = OSData::withBytes(&rot, sizeof(rot));
@@ -3285,7 +3551,7 @@ void ios7leo_register_display(IOService *platform)
         }
     }
     surfaces->registerService();display->registerService();
-    IOLog("Leo native display provider published480x800 BGRA row1920 bytes1536000; physicalRGB565 row960 separate; dynamicbudget=%u\n",displayBudget);
+    IOLog("Leo native display provider published %ux%u BGRA row%u bytes%u; dynamicbudget=%u\n",leoWidth,leoHeight,leoRow,offscreenPixelBytes,displayBudget);
     surfaces->release();display->release();
 }
 #endif

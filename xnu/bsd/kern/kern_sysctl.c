@@ -2196,6 +2196,24 @@ SYSCTL_STRING(_kern, OID_AUTO, uuid,
 		CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED, 
 		&kernel_uuid[0], 0, "");
 
+/* kern.bootsessionuuid (xnu-3248+): random per boot; iOS 10 libsystem_trace/logd crash without it */
+#include <uuid/uuid.h>
+static char bootsessionuuid_string[37];
+static int
+sysctl_bootsessionuuid SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	if (!bootsessionuuid_string[0]) {
+		uuid_t u;
+		uuid_generate_random(u);
+		uuid_unparse_upper(u, bootsessionuuid_string);
+	}
+	return SYSCTL_OUT(req, bootsessionuuid_string, strlen(bootsessionuuid_string) + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, bootsessionuuid,
+		CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED,
+		0, 0, sysctl_bootsessionuuid, "A", "");
+
 #if DEBUG
 int debug_kprint_syscall = 0;
 char debug_kprint_syscall_process[MAXCOMLEN+1];

@@ -1780,6 +1780,10 @@ void decmpfs_init()
     decompress_channel_mtx = lck_mtx_alloc_init(decmpfs_lockgrp, NULL);
     
     register_decmpfs_decompressor(CMP_Type1, &Type1Reg);
+    {   /* zlib types 3/4 (AppleFSCompressionTypeZlib on iOS): no kexts here */
+        extern void decmpfs_zlib_register(void);
+        decmpfs_zlib_register();
+    }
     
     done = 1;
 }

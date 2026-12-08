@@ -1159,8 +1159,35 @@ __semwait_signal_nocancel(__unused proc_t p, struct __semwait_signal_nocancel_ar
 }
 
 
-int 
-__pthread_kill(__unused proc_t p, struct __pthread_kill_args *uap,
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* chagallte debug: user backtrace of a self-abort (libsystem_c abort -> pthread_kill) */
+static void
+exy_log_abort(proc_t p)
+{
+	extern void *find_user_regs(thread_t);
+	const arm_saved_state_t *u = (const arm_saved_state_t *)find_user_regs(current_thread());
+	uint32_t fp, fr[2];
+	int i;
+
+	if (!u)
+		return;
+	printf("EXY abort: pid=%d %s pc=0x%08x lr=0x%08x sp=0x%08x r0=%08x r1=%08x r2=%08x r3=%08x bt:",
+	       p->p_pid, p->p_comm, u->pc, u->lr, u->sp, u->r[0], u->r[1], u->r[2], u->r[3]);
+	fp = u->r[7];
+	for (i = 0; i < 16 && fp && !(fp & 3); i++) {
+		if (copyin((user_addr_t)fp, fr, sizeof(fr)))
+			break;
+		printf(" %08x", fr[1]);
+		if (fr[0] <= fp)
+			break;
+		fp = fr[0];
+	}
+	printf("\n");
+}
+#endif
+
+int
+__pthread_kill(proc_t p, struct __pthread_kill_args *uap,
 	       __unused int32_t *retval) 
 {
 	thread_t target_act;
@@ -1184,6 +1211,10 @@ __pthread_kill(__unused proc_t p, struct __pthread_kill_args *uap,
 		goto out;
 	}
 
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	if (signum == SIGABRT && target_act == current_thread())
+		exy_log_abort(p);
+#endif
 	if (signum)
 		psignal_uthread(target_act, signum);
 out:
@@ -1778,6 +1809,30 @@ psignal_internal(proc_t p, task_t task, thread_t thread, int flavor, int signum)
 	uid_t r_uid;
 	proc_t pp;
 	kauth_cred_t my_cred;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	if (signum == SIGKILL && p) {
+		proc_t cp = current_proc();
+		printf("EXY SIGKILL: %d %s -> %d %s flavor=%d\n", cp ? cp->p_pid : -1,
+		       cp ? cp->p_comm : "?", p->p_pid, p->p_comm, flavor);
+		if (cp && cp != p && strcmp(p->p_comm, "SpringBoard") == 0) {
+			extern void exy_dump_task_threads(task_t, const char *);
+			exy_dump_task_threads((task_t)p->task, "SB");
+			{
+				proc_t q;
+				static const char *const names[] = { "lsd", "installd", "containermanager", "mobile_installation_proxy", NULL };
+				proc_list_lock();
+				LIST_FOREACH(q, &allproc, p_list) {
+					for (int k = 0; names[k]; k++)
+						if (strcmp(q->p_comm, names[k]) == 0) {
+							printf("EXY dump %d %s\n", q->p_pid, q->p_comm);
+							exy_dump_task_threads((task_t)q->task, q->p_comm);
+						}
+				}
+				proc_list_unlock();
+			}
+		}
+	}
+#endif
 
 	if ((u_int)signum >= NSIG || signum == 0)
 		panic("psignal signal number");

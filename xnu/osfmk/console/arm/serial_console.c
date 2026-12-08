@@ -192,6 +192,13 @@ _cnputc(char c)
 	extern void ios7leo_log_putc(char);
 	ios7leo_log_putc(c); /* try-only RAM producer, no SD or scheduling */
 #endif
+#if BOARD_CONFIG_EXYNOS5420_CHAGALL
+	/* printf/IOLog/panic text also goes to the exy_log RAM ring (read by cpu1mon) */
+	if (cons_ops_index != SERIAL_CONS_OPS) {
+		extern void exy_putc(char);
+		exy_putc(c);
+	}
+#endif
 	/* The console device output routines are assumed to be
 	 * non-reentrant.
 	 */

@@ -1,4 +1,4 @@
-#if defined(BOARD_CONFIG_S5L8740_N31)
+#if defined(BOARD_CONFIG_S5L8740_N31) && !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 /*
  * n31_touch_transport.c -- Apple iPod nano 7G (S5L8740) SPI2 multitouch
  * controller (TI 343S0538) over polled SPI2 (0x3d200000) + GPIO 0x26 INT.

@@ -1,3 +1,5 @@
+/* PowerVR MBX Lite: iPod nano 7G hardware, not on the Exynos 5420. */
+#if !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 /*
  * AppleMBXDevice.cpp -- PowerVR MBX Lite IOKit driver for S5L8740 (iPod nano 7G).
  *
@@ -2413,3 +2415,5 @@ extern "C" void n31_register_mbx(IOService *provider)
         return;
     }
 }
+
+#endif /* !BOARD_CONFIG_EXYNOS5420_CHAGALL */

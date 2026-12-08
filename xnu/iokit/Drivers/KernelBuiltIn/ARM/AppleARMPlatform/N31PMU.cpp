@@ -1,4 +1,4 @@
-#if defined(BOARD_CONFIG_S5L8740_N31)
+#if defined(BOARD_CONFIG_S5L8740_N31) && !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 /*
  * N31PMU.cpp -- Apple iPod nano 7G (S5L8740) PMU over I2C1 (0x3c900000, slave 0x73),
  * hardware buttons (Home, Power, Play/Pause, Vol+, Vol-), RTC wall-clock sync,
