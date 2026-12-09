@@ -20,6 +20,12 @@
 #undef BOARD_CONFIG_OMAP3530
 #endif
 
+
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+#define SMP_DMB dmb ish
+#else
+#define SMP_DMB
+#endif
 #ifdef NO_EXCLUSIVES
 #define ldrex           ldr
 #endif
@@ -62,6 +68,109 @@ EnterThumb(hw_lock_held)
 /**
  * arm_usimple_lock and friends
  */
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* SMP-safe spinlocks (ldrex/strex + dmb). Spins instead of panicking on a held lock; panics after
+ * ~2^28 spins so a real deadlock still shows up. */
+EnterARM(arm_usimple_lock)
+EnterARM(lck_spin_lock)
+EnterARM(hw_lock_lock)
+    LoadLockHardwareRegister(r12)
+    IncrementPreemptLevel(r12, r2)
+    mov     r12, #0x10000000
+hw_lock_lock_retry:
+    ldrex   r3, [r0]
+    tst     r3, #1
+    bne     hw_lock_lock_spin
+    orr     r3, r3, #1
+    strex   r2, r3, [r0]
+    cmp     r2, #0
+    bne     hw_lock_lock_retry
+    dmb     ish
+    bx      lr
+hw_lock_lock_spin:
+    clrex
+hw_lock_lock_wait:
+    subs    r12, r12, #1
+    beq     hw_lock_lock_panic
+    ldr     r3, [r0]
+    tst     r3, #1
+    bne     hw_lock_lock_wait
+    b       hw_lock_lock_retry
+hw_lock_lock_panic:
+    mov     r1, r0
+    ldr     r2, [r1]
+    adr     r0, _panicString
+    blx     _panic
+    b       .
+_panicString:
+    .asciz "hw_lock_lock(): PANIC: Lock 0x%08x = 0x%08x"
+    .align 2
+
+EnterARM(lck_spin_unlock)
+EnterARM(hw_lock_unlock)
+    dmb     ish
+hw_lock_unlock_retry:
+    ldrex   r3, [r0]
+    bic     r3, r3, #1
+    strex   r2, r3, [r0]
+    cmp     r2, #0
+    bne     hw_lock_unlock_retry
+    b       __enable_preemption
+
+EnterARM(arm_usimple_lock_try)
+EnterARM(lck_spin_try_lock)
+EnterARM(hw_lock_try)
+    mrs     r1, cpsr
+    cpsid   if
+hw_lock_try_retry:
+    ldrex   r3, [r0]
+    tst     r3, #1
+    bne     hw_lock_try_fail
+    orr     r12, r3, #1
+    strex   r2, r12, [r0]
+    cmp     r2, #0
+    bne     hw_lock_try_retry
+    dmb     ish
+    LoadLockHardwareRegister(r12)
+    IncrementPreemptLevel(r12, r2)
+    mov     r0, #1
+    b       hw_lock_try_return
+hw_lock_try_fail:
+    clrex
+    mov     r0, #0
+hw_lock_try_return:
+    msr     cpsr_cf, r1
+    bx      lr
+
+/* hw_lock_to(lock, timeout): bounded spin; 1 = acquired, 0 = timed out (preemption restored) */
+EnterARM(hw_lock_to)
+    LoadLockHardwareRegister(r12)
+    IncrementPreemptLevel(r12, r2)
+    mov     r12, #0x100000
+hw_lock_to_retry:
+    ldrex   r3, [r0]
+    tst     r3, #1
+    bne     hw_lock_to_busy
+    orr     r3, r3, #1
+    strex   r2, r3, [r0]
+    cmp     r2, #0
+    bne     hw_lock_to_retry
+    dmb     ish
+    mov     r0, #1
+    bx      lr
+hw_lock_to_busy:
+    clrex
+    subs    r12, r12, #1
+    bne     hw_lock_to_retry
+    mov     r0, #0
+hw_lock_to_enable_preempt:
+    stmfd   sp!, {r0,r1,r7,lr}
+    add     r7, sp, #8
+    blx     __enable_preemption
+    ldmfd   sp!, {r0,r1,r7,lr}
+    bx      lr
+
+#else
 EnterARM(arm_usimple_lock)
 EnterARM(lck_spin_lock)
 EnterARM(hw_lock_lock)
@@ -138,6 +247,7 @@ hw_lock_to_enable_preempt:
     ldmfd   sp!, {r0,r1,r7,lr}
     bx      lr
 
+#endif
 /**
  * lock_read and friends
  */
@@ -150,6 +260,7 @@ EnterARM(lck_rw_lock_shared)
 #endif
     mov     r3, #0xD
 rwlsloop:
+    SMP_DMB
     ldrex   r1, [r0]
     ands    r2, r1, r3
     bne     rwlsopt
@@ -157,6 +268,7 @@ rwlsloopres:
     add     r1, r1, #0x10000
 #ifndef BOARD_CONFIG_OMAP3530
     strex   r2, r1, [r0]
+    SMP_DMB
     movs    r2, r2
     bxeq    lr
     b       rwlsloop
@@ -193,12 +305,14 @@ EnterARM(lck_rw_lock_exclusive)
     msr         cpsr_cf, r2
 #endif
 rwleloop:
+    SMP_DMB
     ldrex       r1, [r0]
     ands        r2, r1, r3
     bne         rwleslow
     orr         r1, r1, #8
 #ifndef NO_EXCLUSIVES
     strex       r2, r1, [r0]
+    SMP_DMB
     movs        r2, r2
     bxeq        lr
     b           rwleloop
@@ -221,6 +335,7 @@ EnterARM(lck_rw_done)
     cpsid       if
 #endif
 _lock_done_enter:
+    SMP_DMB
     ldrex       r1, [r0]
     ands        r2, r1, #1
     bne         rwldpanic
@@ -248,6 +363,7 @@ rwldexcl1:
 rwldstore:
 #ifndef BOARD_CONFIG_OMAP3530
     strex       r2, r1, [r0]
+    SMP_DMB
     movs        r2, r2
     bne         _lock_done_enter
 #else
@@ -278,6 +394,7 @@ lckPanicString:
  */
 EnterARM(lock_read_to_write)
 EnterARM(lck_rw_lock_shared_to_exclusive)
+    SMP_DMB
     ldrex       r1, [r0]
     LoadConstantToReg(0xFFFF0000, r3)
     ands        r2, r1, r3
@@ -291,6 +408,7 @@ EnterARM(lck_rw_lock_shared_to_exclusive)
     orr         r1, r1, #4
 #ifndef BOARD_CONFIG_OMAP3530
     strex       r2, r1, [r0]
+    SMP_DMB
     movs        r2, r2
     bne         _lock_read_to_write
 #else
@@ -316,6 +434,7 @@ EnterARM(lock_write_to_read)
     orr         r2, r12, #0xc0
     msr         cpsr_cf, r2
 #endif
+    SMP_DMB
     ldrex       r1, [r0]
     ands        r2, r1, #1
     bne         rwlstexit
@@ -327,6 +446,7 @@ EnterARM(lock_write_to_read)
     orr         r1, r1, #0x10000
 #ifndef BOARD_CONFIG_OMAP3530
     strex       r3, r1, [r0]
+    SMP_DMB
     movs        r3, r3
     bne         _lock_write_to_read
 #else
@@ -359,6 +479,7 @@ EnterARM(lck_mtx_unlock)
     mov     r2, #0
     LoadLockHardwareRegister(r12)
 mluloop:
+    SMP_DMB
     ldrex       r1, [r0]
     ands        r3, r1, #3
     bne         lmuslow
@@ -367,6 +488,7 @@ mluloop:
     bne         lmupanic
 #ifndef NO_EXCLUSIVES
     strex       r1, r2, [r0]
+    SMP_DMB
     movs        r1, r1
     bxeq        lr
 #else
@@ -418,11 +540,13 @@ mlckretry:
     orr     r3, r2, #0xc0
     msr     cpsr_cf, r3
 #endif
+    SMP_DMB
     ldrex   r3, [r0]
     movs    r3, r3
     bne     mlckslow
 #ifndef NO_EXCLUSIVES
     strex   r1, r12, [r0]
+    SMP_DMB
     movs    r1, r1
     bne     mlckretry
 #else
@@ -484,11 +608,13 @@ EnterARM(lck_mtx_try_lock)
     msr         cpsr_cf, r3
 #endif
 lmtstart:
+    SMP_DMB
     ldrex       r3, [r0]
     movs        r3, r3
     bne         lmtslow
 #ifndef NO_EXCLUSIVES
     strex       r1, r12, [r0]
+    SMP_DMB
     movs        r1, r1
     bne         lmtstart
 #else
@@ -581,6 +707,7 @@ EnterARM(lck_rw_try_lock_shared)
     orr     r1, r9, #0xc0
     msr     cpsr_cf, r1
 #endif
+    SMP_DMB
     ldrex   r1, [r0]
     ands    r2, r1, #1
     bne     rwtlspanic
@@ -590,6 +717,7 @@ rwtlsloopres:
     add     r1, r1, #0x10000
 #ifndef NO_EXCLUSIVES
     strex   r2, r1, [r0]
+    SMP_DMB
     movs    r2, r2
     bne     _lck_rw_try_lock_shared
 #else
@@ -624,6 +752,7 @@ EnterARM(lck_rw_try_lock_exclusive)
     orr     r1, r9, #0xc0
     msr     cpsr_cf, r1
 #endif
+    SMP_DMB
     ldrex   r1, [r0]
     ands    r2, r1, #1
     bne     rwtlepanic
@@ -633,6 +762,7 @@ EnterARM(lck_rw_try_lock_exclusive)
     orr     r1, r1, #8
 #ifndef NO_EXCLUSIVES
     strex   r2, r1, [r0]
+    SMP_DMB
     movs    r2, r2
     bne     _lck_rw_try_lock_exclusive
 #else
@@ -655,6 +785,42 @@ rwtlePanicString:
 /**
  * bitlock
  */
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+EnterARM(hw_lock_bit)
+    mov     r12, #1
+    mov     r12, r12, lsl r1
+    LoadLockHardwareRegister(r9)
+    IncrementPreemptLevel(r9, r2)
+hw_lock_bit_retry:
+    ldrex   r3, [r0]
+    tst     r3, r12
+    bne     hw_lock_bit_spin
+    orr     r3, r3, r12
+    strex   r2, r3, [r0]
+    cmp     r2, #0
+    bne     hw_lock_bit_retry
+    dmb     ish
+    bx      lr
+hw_lock_bit_spin:
+    clrex
+    ldr     r3, [r0]
+    tst     r3, r12
+    bne     hw_lock_bit_spin
+    b       hw_lock_bit_retry
+
+EnterARM(hw_unlock_bit)
+    mov     r12, #1
+    mov     r12, r12, lsl r1
+    dmb     ish
+hw_unlock_bit_retry:
+    ldrex   r3, [r0]
+    bic     r3, r3, r12
+    strex   r2, r3, [r0]
+    cmp     r2, #0
+    bne     hw_unlock_bit_retry
+    b       __enable_preemption
+
+#else
 EnterARM(hw_lock_bit)
     mov     r12, #1
     mov     r12, r12, lsl r1
@@ -680,6 +846,7 @@ EnterARM(hw_unlock_bit)
     str     r3, [r0]
     b       __enable_preemption
 
+#endif
 LOAD_ADDR_GEN_DEF(thread_wakeup)
 LOAD_ADDR_GEN_DEF(lck_rw_lock_shared_gen)
 LOAD_ADDR_GEN_DEF(lck_rw_lock_shared_to_exclusive_gen)
