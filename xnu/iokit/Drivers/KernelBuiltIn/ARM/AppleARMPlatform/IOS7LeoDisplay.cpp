@@ -1272,17 +1272,26 @@ IOReturn IOS7LabSurfaceClient::createSurface(const IOS7LabSimpleSurfaceRequest *
             pixels = IOMemoryDescriptor::withAddressRange(
                 (mach_vm_address_t)inGeometry->memoryAddressLow, srcAlloc,
                 kIODirectionInOut, ownerTask);
-            if (pixels && pixels->prepare(kIODirectionInOut) == kIOReturnSuccess) {
+            IOReturn prep_rc = pixels ? pixels->prepare(kIODirectionInOut) : kIOReturnNoMemory;
+            if (pixels && prep_rc == kIOReturnSuccess) {
                 kernelPixels = pixels->map(kIOMapCopybackCache);
                 if (kernelPixels && kernelPixels->getAddress()) {
                     preparedUserBuffer = true;
                 } else {
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+                    static unsigned mapFailLogs;
+                    if (mapFailLogs++ < 16) IOLog("IOS7LAB wrap: kernel map failed %ux%u bytes=%u\n", inGeometry->width, inGeometry->height, srcAlloc);
+#endif
                     if (kernelPixels) { kernelPixels->release(); kernelPixels = 0; }
                     pixels->complete(kIODirectionInOut);
                     pixels->release();
                     pixels = 0;
                 }
             } else {
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+                static unsigned prepFailLogs;
+                if (prepFailLogs++ < 16) IOLog("IOS7LAB wrap: prepare(InOut) rc=%x %ux%u bytes=%u\n", prep_rc, inGeometry->width, inGeometry->height, srcAlloc);
+#endif
                 if (pixels) { pixels->release(); pixels = 0; }
             }
             if (!preparedUserBuffer) {
@@ -1291,18 +1300,31 @@ IOReturn IOS7LabSurfaceClient::createSurface(const IOS7LabSimpleSurfaceRequest *
                 pixels = IOMemoryDescriptor::withAddressRange(
                     (mach_vm_address_t)inGeometry->memoryAddressLow, srcAlloc,
                     kIODirectionOut, ownerTask);
-                if (pixels && pixels->prepare(kIODirectionOut) == kIOReturnSuccess) {
+                IOReturn prep2 = pixels ? pixels->prepare(kIODirectionOut) : kIOReturnNoMemory;
+                if (pixels && prep2 == kIOReturnSuccess) {
+                    #if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+                    kernelPixels = pixels->map(kIOMapReadOnly);   /* RO-wired client pages; a cache mode would force WRITE (IOMemoryDescriptor doMap) */
+#else
                     kernelPixels = pixels->map(kIOMapCopybackCache);
+#endif
                     if (kernelPixels && kernelPixels->getAddress()) {
                         preparedUserBuffer = true;
                         readOnlyUserBuffer = true;
                     } else {
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+                        static unsigned map2FailLogs;
+                        if (map2FailLogs++ < 16) IOLog("IOS7LAB wrap: RO kernel map failed bytes=%u\n", srcAlloc);
+#endif
                         if (kernelPixels) { kernelPixels->release(); kernelPixels = 0; }
                         pixels->complete(kIODirectionOut);
                         pixels->release();
                         pixels = 0;
                     }
                 } else {
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+                    static unsigned prep2FailLogs;
+                    if (prep2FailLogs++ < 16) IOLog("IOS7LAB wrap: prepare(Out) rc=%x bytes=%u\n", prep2, srcAlloc);
+#endif
                     if (pixels) { pixels->release(); pixels = 0; }
                 }
             }

@@ -56,3 +56,28 @@ SYSCTL_NODE(_machdep, OID_AUTO, memmap, CTLFLAG_RD|CTLFLAG_LOCKED, NULL, "physic
 SYSCTL_NODE(_machdep, OID_AUTO, powersave, CTLFLAG_RW|CTLFLAG_LOCKED, 0,
 	"Power Saving");
 SYSCTL_INT     (_machdep_powersave, OID_AUTO, enable_wfi_loop, CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED, &do_power_save, 0, "");
+
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* kern.exylog: write-only string from the Mali GL bundle (gpu/ios-gl exy_drm_klog) -> kernel log (cpu1mon ring).
+ * Capped at 6000 lines per boot so a chatty GL path can't wash out the ring. */
+extern void kprintf(const char *fmt, ...);
+static uint32_t exylog_lines;
+extern int proc_selfpid(void);
+static int sysctl_exylog SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char k[129];
+	size_t n = req->newlen;
+	if (!req->newptr || !n) return 0;
+	if (n > 128) n = 128;
+	int err = SYSCTL_IN(req, k, n);
+	if (err) return err;
+	k[n] = 0;
+	size_t l = strlen(k);
+	while (l && (k[l - 1] == '\n' || k[l - 1] == '\r')) k[--l] = 0;
+	if (exylog_lines++ < 6000u)
+		kprintf("GL[%d]: %s\n", proc_selfpid(), k);
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, exylog, CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, 0, 0, sysctl_exylog, "S", "");
+#endif

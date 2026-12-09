@@ -185,6 +185,73 @@ int exy_pmic_ensure(void)
 	return hs7 ? 0 : hs7_init();
 }
 
+/* ---- S2MPS11 RTC (7-bit 0x06 on HSI2C7): binary, UTC (port of xnushim5420/touch.c exy_rtc_hw_read) ----
+ * Read sequence of Samsung's rtc-sec.c: UPDATE (0x02) |= RUDR, &= ~WUDR, wait 1 ms, read SEC..YEAR (0x04..0x0A).
+ * exy_rtc_tick() runs once from lightning_bolt and sets the calendar (getGMTTimeOfDay() is 0 on chagallte). */
+#define RTC_ADDR 0x06u
+extern void clock_set_calendar_microtime(unsigned long secs, unsigned int microsecs);
+struct { uint32_t magic, ok, err, unix_s; uint8_t raw[9]; } exy_rtc;
+
+static int rtc_rd(uint8_t reg, uint8_t *v, uint32_t n)
+{
+	int r = hs_write(RTC_ADDR, &reg, 1, 0);
+	if (r) { hs_idle(); return r; }
+	hs_prepare(RTC_ADDR, n, 1, 1);
+	for (uint32_t i = 0; i < n && !r; i++)
+		if (!(r = hs_poll_fifo(1)))
+			v[i] = (uint8_t)trd(hs7 + HS_RXDATA);
+	if (!r)
+		r = hs_wait_trx();
+	hs_idle();
+	return r;
+}
+
+static uint32_t days_from_civil(uint32_t y, uint32_t m, uint32_t d)   /* days since 1970-01-01 */
+{
+	static const uint16_t cum[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+	uint32_t days = (y - 1970u) * 365u + ((y - 1969u) / 4u) - ((y - 1901u) / 100u) + ((y - 1601u) / 400u);
+	days += cum[m - 1u] + d - 1u;
+	if (m > 2u && ((y % 4u == 0u && y % 100u != 0u) || y % 400u == 0u))
+		days++;
+	return days;
+}
+
+static int rtc_read_unix(uint32_t *out)
+{
+	uint8_t ctrl = 0, upd = 0, t[7];
+	int r = rtc_rd(0x00, &ctrl, 1);
+	if (!r) r = rtc_rd(0x02, &upd, 1);
+	if (!r) {
+		uint8_t w[2] = { 0x02, (uint8_t)((upd | 0x01u) & ~0x10u) };
+		r = hs_write(RTC_ADDR, w, 2, 1);
+	}
+	if (!r) { delay(1000); r = rtc_rd(0x04, t, 7); }
+	if (r) return r;
+	exy_rtc.raw[0] = ctrl; exy_rtc.raw[1] = upd;
+	for (int i = 0; i < 7; i++) exy_rtc.raw[2 + i] = t[i];
+	uint32_t s = t[0] & 0x7Fu, mi = t[1] & 0x7Fu;
+	uint32_t h = (ctrl & 0x02u) ? (t[2] & 0x1Fu) : ((t[2] & 0x0Fu) + ((t[2] & 0x40u) ? 12u : 0u));
+	uint32_t d = t[4] & 0x1Fu, mo = t[5] & 0x0Fu, y = 2000u + (t[6] & 0x7Fu);
+	if (s > 59u || mi > 59u || h > 23u || !d || d > 31u || !mo || mo > 12u || y < 2015u)
+		return -20;
+	*out = days_from_civil(y, mo, d) * 86400u + h * 3600u + mi * 60u + s;
+	kprintf("RTC: %04u-%02u-%02u %02u:%02u:%02u UTC\n", y, mo, d, h, mi, s);
+	return 0;
+}
+
+void exy_rtc_tick(void)
+{
+	static int done;
+	if (done) return;
+	done = 1;
+	exy_rtc.magic = 0x52435452u;   /* 'RTCR' */
+	uint32_t secs = 0;
+	int r = (hs7 || hs7_init() == 0) ? rtc_read_unix(&secs) : -1;
+	if (r) { exy_rtc.err = (uint32_t)r; kprintf("RTC: read failed %d\n", r); return; }
+	exy_rtc.ok = 1; exy_rtc.unix_s = secs;
+	clock_set_calendar_microtime(secs, 0);
+}
+
 static INTN set_vdd(VOID *ctx, UINT32 uv)
 {
 	(void)ctx;

@@ -282,6 +282,16 @@ static volatile struct key_ev key_ring[16];
 static volatile uint32_t key_head, key_tail;
 static uint32_t keys_last;
 
+static void key_push(uint16_t u, uint8_t down)
+{
+	uint32_t next = (key_tail + 1u) & 15u;
+	if (next == key_head) return;
+	key_ring[key_tail].usage = u;
+	key_ring[key_tail].down = down;
+	__asm__ volatile("dmb sy" ::: "memory");
+	key_tail = next;
+}
+
 static void keys_poll(void)
 {
 	static const uint16_t usage[4] = { 0x40u /* Menu/Home */, 0x30u /* Power */, 0xE9u /* Vol+ */, 0xEAu /* Vol- */ };
@@ -297,12 +307,7 @@ static void keys_poll(void)
 	keys_last = keys;
 	for (uint32_t i = 0; i < 4u; i++) {
 		if (!(diff & (1u << i))) continue;
-		uint32_t next = (key_tail + 1u) & 15u;
-		if (next == key_head) break;
-		key_ring[key_tail].usage = usage[i];
-		key_ring[key_tail].down = (keys >> i) & 1u;
-		__asm__ volatile("dmb sy" ::: "memory");
-		key_tail = next;
+		key_push(usage[i], (uint8_t)((keys >> i) & 1u));
 		exy_touch.keys++;
 		kprintf("EXYKEY: %s %s\n", (const char *[]){ "home", "power", "vol+", "vol-" }[i], ((keys >> i) & 1u) ? "down" : "up");
 	}

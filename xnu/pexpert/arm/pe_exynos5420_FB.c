@@ -214,12 +214,6 @@ int n31_mikey_poll_button(uint16_t *page, uint16_t *usage, uint32_t *down)
 	return 0;
 }
 
-int n31_accel_read_xyz(int32_t *x, int32_t *y, int32_t *z)
-{
-	(void)x;
-	(void)y;
-	(void)z;
-	return 0;
-}
+/* n31_accel_read_xyz: pe_exynos5420_sensors.c */
 
 #endif /* BOARD_CONFIG_EXYNOS5420_CHAGALL */

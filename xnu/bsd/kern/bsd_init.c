@@ -1164,6 +1164,10 @@ lightning_bolt(__unused void *dummy)
 		static uint32_t lbolt_sec = 0;
 		lbolt_sec++;
 #if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+		if (lbolt_sec == 2u) {
+			extern void exy_rtc_tick(void);
+			exy_rtc_tick();
+		}
 		if (lbolt_sec >= 20u) {
 			extern void exy_dvfs_tick(void);
 			exy_dvfs_tick();
