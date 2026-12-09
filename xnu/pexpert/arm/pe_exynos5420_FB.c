@@ -185,16 +185,15 @@ void n31_mbx_dcache_clean_inv_all(void)
 	arm_idcache_wbinv_all();
 }
 
-/* ---- input (not wired yet) ---- */
+/* ---- input: touch/keys live in pe_exynos5420_touch.c; these satisfy the nano HID service ---- */
 
-struct LeoTouchState;
-struct LeoTouchIO;
-struct LeoTouchReport;
+#include "../../iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/IOS7LeoTouchTransport.h"
 
 int leo_touch_transport_init(struct LeoTouchState *st, const struct LeoTouchIO *io)
 {
-	(void)st;
 	(void)io;
+	/* the real controller is driven from pe_exynos5420_touch.c; report ready so the HID service publishes */
+	if (st) st->ready = 1;
 	return 0;
 }
 
@@ -205,13 +204,7 @@ int leo_touch_transport_poll(struct LeoTouchState *st, struct LeoTouchReport *re
 	return 0;
 }
 
-int n31_pmu_poll_button(uint16_t *usage_page, uint16_t *usage, uint32_t *down)
-{
-	(void)usage_page;
-	(void)usage;
-	(void)down;
-	return 0;
-}
+/* n31_pmu_poll_button(): chagallte keys, in pe_exynos5420_touch.c */
 
 int n31_mikey_poll_button(uint16_t *page, uint16_t *usage, uint32_t *down)
 {

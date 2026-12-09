@@ -202,7 +202,12 @@ bsd_startupearly(void)
 			if (desiredvnodes > 512)
 				desiredvnodes = 512;
 #endif
-#ifdef CONFIG_VNODES
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+			/* 1 GiB chagallte: the bsmall CONFIG_VNODES=750 runs out after a fresh /var migration (vnode table
+			 * full -> jetsam kills SpringBoard in a loop). Use the <small> config's 10240. */
+			if (desiredvnodes > 10240)
+				desiredvnodes = 10240;
+#elif defined(CONFIG_VNODES)
 				if (desiredvnodes > CONFIG_VNODES)
 					desiredvnodes = CONFIG_VNODES;
 #endif

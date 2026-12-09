@@ -212,17 +212,25 @@ static int gpu_client(void *uc, int alloc)
 	return -1;
 }
 
+/* cpu1mon mirror (mon.py sym exy_gpu_dbg 32): 'MALI', jobs, faults, timeouts, last fault status, last fault jc,
+ * start errors, last ok jc */
+volatile uint32_t exy_gpu_dbg[8] __attribute__((aligned(32)));
+
 static uint32_t gpu_run_locked(uint64_t jc, uint32_t req)
 {
+	exy_gpu_dbg[0] = 0x494C414Du;
 	EXYNOS_MALI *m = &mali;
 	uint32_t slot = (req & 1u) ? MALI_SLOT_FRAGMENT : MALI_SLOT_OTHER;
-	if (MaliJobStart(m, slot, 0, jc) != 0)
+	if (MaliJobStart(m, slot, 0, jc) != 0) {
+		exy_gpu_dbg[6]++;
 		return 0xFFFFFFFEu;
+	}
 	for (uint32_t i = 0; i < 2200u; i++) {
 		uint32_t raw = MmioRead32(m->Gpu + 0x1000);  /* JOB_INT_RAWSTAT */
 		if (raw & (1u << (slot + 16))) {
 			uint32_t st = MmioRead32(m->Gpu + 0x1800 + slot * 0x80 + 0x24);
 			MmioWrite32(m->Gpu + 0x1004, 1u << (slot + 16));
+			exy_gpu_dbg[2]++; exy_gpu_dbg[4] = st; exy_gpu_dbg[5] = (uint32_t)jc;
 			if (gpu_faults++ < 16u) {
 				exy_mali_printf("MALI: job fault jc %08x slot %u\n", (UINT32)jc, slot);
 				MaliLogFault(m, slot, 0);
@@ -233,6 +241,7 @@ static uint32_t gpu_run_locked(uint64_t jc, uint32_t req)
 		if (raw & (1u << slot)) {
 			MmioWrite32(m->Gpu + 0x1004, 1u << slot);
 			gpu_jobs++;
+			exy_gpu_dbg[1]++; exy_gpu_dbg[7] = (uint32_t)jc;
 			return 0;
 		}
 		if (i < 200u)
@@ -240,6 +249,7 @@ static uint32_t gpu_run_locked(uint64_t jc, uint32_t req)
 		else
 			IOSleep(1);
 	}
+	exy_gpu_dbg[3]++;
 	exy_mali_printf("MALI: job timeout jc %08x slot %u\n", (UINT32)jc, slot);
 	MaliLogFault(m, slot, 0);
 	return 0xFFFFFFFFu;

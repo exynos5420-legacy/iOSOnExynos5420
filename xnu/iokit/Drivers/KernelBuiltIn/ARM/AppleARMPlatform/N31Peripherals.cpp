@@ -1625,6 +1625,8 @@ static const uint8_t kN31AksMask[32] = {
     0x8e, 0xaf, 0xc1, 0xd2, 0xe3, 0xf4, 0x05, 0x16
 };
 
+extern "C" void proc_selfname(char *buf, int size);
+
 IOReturn AppleKeyStoreUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
                                                  IOExternalMethodDispatch *dispatch, OSObject *target, void *reference)
 {
@@ -1712,9 +1714,33 @@ IOReturn AppleKeyStoreUserClient::externalMethod(uint32_t selector, IOExternalMe
         if (args->scalarOutputCount >= 1) args->scalarOutput[0] = 0;
         return kIOReturnSuccess;
 
-    default:
+    default: {
+        /* Unknown iOS 10 selector: report "nothing / unlocked" instead of leaving the caller's outputs as
+         * uninitialized kernel stack (that read as "passcode set" on chagallte). */
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+        static uint8_t seen[64];
+        if (selector < 64 && seen[selector] < 3) {
+            seen[selector]++;
+            char pn[20] = "?";
+            proc_selfname(pn, sizeof(pn));
+            kprintf("AppleKeyStore: sel=%u by %s sin=%u [%llx %llx] sout=%u strin=%u strout=%u dout=%u\n",
+                    (unsigned)selector, pn, args->scalarInputCount,
+                    args->scalarInputCount > 0 ? (unsigned long long)args->scalarInput[0] : 0ull,
+                    args->scalarInputCount > 1 ? (unsigned long long)args->scalarInput[1] : 0ull,
+                    args->scalarOutputCount, args->structureInputSize, args->structureOutputSize,
+                    args->structureOutputDescriptor ? (unsigned)args->structureOutputDescriptorSize : 0u);
+        }
+#else
         IOLog("AppleKeyStore: unhandled selector=%u\n", (unsigned)selector);
+#endif
+        for (uint32_t i = 0; i < args->scalarOutputCount; i++) args->scalarOutput[i] = 0;
+        if (args->structureOutput && args->structureOutputSize) {
+            memset(args->structureOutput, 0, args->structureOutputSize);
+            args->structureOutputSize = 0;
+        }
+        if (args->structureOutputDescriptor) args->structureOutputDescriptorSize = 0;
         return kIOReturnSuccess;
+    }
     }
 }
 

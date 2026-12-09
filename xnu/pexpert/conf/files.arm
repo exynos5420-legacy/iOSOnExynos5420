@@ -26,6 +26,7 @@ pexpert/arm/pe_exynos5420_MCT.c		standard
 pexpert/arm/pe_exynos5420_dvfs.c		standard
 pexpert/arm/pe_exynos5420_mali.c		standard
 pexpert/arm/pe_exynos5420_batt.c		standard
+pexpert/arm/pe_exynos5420_touch.c		standard
 pexpert/arm/pe_exynos5420_FB.c		standard
 pexpert/arm/pe_apq8060.c		standard
 pexpert/arm/pe_imx53.c			standard

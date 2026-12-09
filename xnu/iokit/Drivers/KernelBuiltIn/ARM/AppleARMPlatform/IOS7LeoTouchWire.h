@@ -583,7 +583,9 @@ typedef char LeoHIDCount24[(__builtin_offsetof(LeoHIDHeader,eventCount)==24)?1:-
 static bool leo_touch_make_hid_packet(uint32_t x,uint32_t y,uint32_t down,
  bool previousDown,uint64_t timestamp,uint64_t sender,LeoHIDPacket *packet)
 {
-#if defined(BOARD_CONFIG_S5L8740_N31)
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+ if(!packet || x>=2560U || y>=1600U || down>1U || !timestamp || !sender)return false;   /* panel pixels */
+#elif defined(BOARD_CONFIG_S5L8740_N31)
  if(!packet || x>=240U || y>=432U || down>1U || !timestamp || !sender)return false;
 #else
  if(!packet || x>=480U || y>=800U || down>1U || !timestamp || !sender)return false;
@@ -599,7 +601,9 @@ static bool leo_touch_make_hid_packet(uint32_t x,uint32_t y,uint32_t down,
  packet->header.options=options|2U;packet->header.eventCount=2;
  LeoHIDDigitizer hand={};hand.size=sizeof(hand);hand.type=11;
  hand.options=options|2U;
-#if defined(BOARD_CONFIG_S5L8740_N31)
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+ hand.x=(int32_t)(x*65536U/2559U);hand.y=(int32_t)(y*65536U/1599U);
+#elif defined(BOARD_CONFIG_S5L8740_N31)
  hand.x=(int32_t)(x*65536U/239U);hand.y=(int32_t)(y*65536U/431U);
 #else
  hand.x=(int32_t)(x*65536U/479U);hand.y=(int32_t)(y*65536U/799U);

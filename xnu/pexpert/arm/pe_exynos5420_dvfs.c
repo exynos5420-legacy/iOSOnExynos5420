@@ -3,7 +3,8 @@
  * Shared UEFI A15Dvfs.c (Samsung OPP table, worst-case voltages), VDD_ARM = S2MPS11 BUCK2
  * (B2CTRL2 0x28, 600 mV + 6.25 mV/step) over HSI2C7.  sboot leaves 800 MHz.
  * Policy: FAST (1600 MHz) while the hottest TMU < 75 C, 800 MHz from 85 C.  exy_dvfs_tick()
- * runs once a second from lightning_bolt; it is the only HSI2C7 user, so no lock.
+ * runs once a second from lightning_bolt; the touch probe (exy_touch_tick) shares HSI2C7 from the
+ * same thread, so no lock.
  * Boot-arg exy_mhz=0 keeps sboot's 800 MHz.
  */
 #if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
@@ -176,6 +177,12 @@ static int hs7_init(void)
 	}
 	if (r) hs7 = 0;
 	return r;
+}
+
+/* PMIC for the touch probe (same lightning_bolt thread, so no lock): bring HSI2C7 up if DVFS is off */
+int exy_pmic_ensure(void)
+{
+	return hs7 ? 0 : hs7_init();
 }
 
 static INTN set_vdd(VOID *ctx, UINT32 uv)

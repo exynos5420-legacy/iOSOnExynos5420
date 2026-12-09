@@ -1169,6 +1169,8 @@ lightning_bolt(__unused void *dummy)
 			exy_dvfs_tick();
 			extern void exy_battery_tick(void);
 			exy_battery_tick();
+			extern void exy_touch_tick(void);
+			exy_touch_tick();
 		}
 #endif
 		if (lbolt_sec == 30u || lbolt_sec == 90u || lbolt_sec == 180u || lbolt_sec == 300u) {

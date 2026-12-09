@@ -33,6 +33,9 @@ extern int n31_accel_read_xyz(int32_t *out_x_16_16, int32_t *out_y_16_16, int32_
 struct N31InjTouch { uint16_t x, y; uint32_t down; };
 static volatile struct N31InjTouch gN31InjRing[32];
 static volatile uint32_t gN31InjHead = 0, gN31InjTail = 0;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+volatile uint32_t exy_hid_dbg[16] __attribute__((aligned(64)));
+#endif
 void n31_touch_inject(uint16_t x, uint16_t y, uint32_t down)
 {
     uint32_t next = (gN31InjTail + 1u) & 31u;
@@ -291,6 +294,16 @@ void IOHIDEventService::publishSnapshot(void)
   notificationCalls==UINT32_MAX || state.packets==UINT32_MAX || state.sequence==UINT32_MAX || state.errors==UINT32_MAX)
   v.observation_flags|=LEO_TOUCH_OBS_COUNTER_SATURATED;
  leo_touch_observer_state=v;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+ /* cpu1mon mirror (mon.py sym exy_hid_dbg 64): 'HIDS', opened, pid, map, notif, enqueued, down, move, up,
+  * qfail, rhead, wtail, pending */
+ {
+  exy_hid_dbg[0]=0x53444948u;exy_hid_dbg[1]=opened;exy_hid_dbg[2]=clientPID;exy_hid_dbg[3]=mapCalls;
+  exy_hid_dbg[4]=notificationCalls;exy_hid_dbg[5]=enqueued;exy_hid_dbg[6]=downEvents;exy_hid_dbg[7]=moveEvents;
+  exy_hid_dbg[8]=upEvents;exy_hid_dbg[9]=queueFailures;exy_hid_dbg[10]=v.reader_head;exy_hid_dbg[11]=v.writer_tail;
+  exy_hid_dbg[12]=pending;
+ }
+#endif
  OSMemoryBarrier();leo_touch_observer_guard=0;
 }
 void IOHIDEventService::notePublished(void)
@@ -406,6 +419,11 @@ bool IOHIDEventService::start(IOService *provider)
  static const uint32_t physical[LEO_TOUCH_REGIONS]={0xa9900000U,0xa8600000U,0xa9000000U,0xa9100000U};
 #endif
  for(unsigned n=0;n<LEO_TOUCH_REGIONS;n++){
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+  /* chagallte: the touch controller lives in pexpert (pe_exynos5420_touch.c, n31_touch_inject); the nano
+   * register addresses are kernel RAM here, so map nothing. */
+  (void)physical;registers[n]=0;continue;
+#endif
   device[n]=IOMemoryDescriptor::withPhysicalAddress(physical[n],4096,kIODirectionInOut);
   mapping[n]=device[n]?device[n]->map(kIOMapInhibitCache):0;
   if(!mapping[n] || !mapping[n]->getAddress()){
