@@ -25,6 +25,7 @@
 #define KPRINTF_PREFIX  "PE_EXYNOS5420: "
 
 extern void exynos5420_panel_trigger(void);
+extern void exynos5420_panel_present(void);
 
 /* ---- profiling counters the shared N31 code bumps ---- */
 volatile uint32_t gN31ProfFaults, gN31ProfExecs, gN31ProfMbxKicks, gN31ProfMbxUs;
@@ -77,7 +78,7 @@ int ios7leo_display_present(const uint8_t *pixels, uint32_t bytes, uint32_t row,
 	for (y = 0; y < rows; y++)
 		memcpy((void *)(gFbVirt + y * gFbRow), pixels + y * row, copy);
 	__asm__ volatile("dsb sy" ::: "memory");
-	exynos5420_panel_trigger();
+	exynos5420_panel_present();
 
 	gPresentSeq++;
 	if (gPresentSeq == 1)
@@ -119,7 +120,7 @@ int ios7leo_display_present_phys(uint32_t phys_addr, const uint8_t *kern_va, uin
 		flush_dcache((vm_offset_t)kern_va, need, FALSE);
 		__asm__ volatile("dsb sy" ::: "memory");
 		exy_fimd_set_base(phys_addr);
-		exynos5420_panel_trigger();
+		exynos5420_panel_present();
 		gPresentSeq++;
 		if (gPresentSeq == 1 || !gZcLogged) {
 			gZcLogged = 1;

@@ -53,6 +53,15 @@ EnterARM(_start)
     /* First, disable interrupts so that the BL doesn't get any. */
     LOAD_ADDR(lr, arm_init)
     cpsid   if
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    /* A15: join the coherency domain (ACTLR.SMP) before caches/MMU use shareable memory. */
+#if 1 /* ACTLR.SMP (firmware normally already sets it) */
+    mrc     p15, 0, r4, c1, c0, 1
+    orr     r4, r4, #0x40
+    mcr     p15, 0, r4, c1, c0, 1
+    isb
+#endif
+#endif
 
     /* If MMU is initialized, go the quick way. */
     mrc     p15, 0, r4, c1, c0, 0
@@ -102,7 +111,11 @@ mmu_reinitialize:
     ldr     r12, [r0, BOOT_ARGS_MEMSIZE]
 
     /* MMU cacheability value. */
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    orr     r5, r4, #0x6a       /* inner-shareable WBWA walks (SMP) */
+#else
     orr     r5, r4, #0x18
+#endif
 
     /* Now, we have to set our TTB to this value. */
     mcr     p15, 0, r5, c2, c0, 0
@@ -110,6 +123,9 @@ mmu_reinitialize:
     /* Make our section mappings now. */
     mov     r6, #0xE            /* This is a section descriptor */
     orr     r6, r6, #0x400      /* Permissions */
+    /* CHAGALL: keep these bootstrap sections non-shareable.  D-cache is off until
+     * cache_initialize(), and with caches off ldrex/strex on shareable memory need an
+     * external global monitor that Exynos DRAM does not have (strex never succeeds). */
 
     /* Identity map UART for right now */
     LoadConstantToReg((0x7f600000), r7)
@@ -264,6 +280,10 @@ mmu_initialized:
 
     /* Set CONTEXIDR to 0, kernel ASID. */
     mcr     p15, 0, r4, c13, c0, 1
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    /* current_thread() reads TPIDRPRW: NULL until thread_bootstrap (was the CurrentThread global) */
+    mcr     p15, 0, r4, c13, c0, 4
+#endif
 
     /* Set up initial sp. */
     LOAD_ADDR(sp, intstack_top)

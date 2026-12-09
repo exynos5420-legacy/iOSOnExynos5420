@@ -80,6 +80,7 @@ struct threadlist {
 	uint8_t th_kevent_loop;
 	uint8_t th_kevent_is_mgr;
 	uint8_t th_kevent_reuse;
+	uint8_t th_kevent_token;	/* CHAGALL SMP: holds the per-process kevent serialization token */
 	uint8_t th_kevent_ready_n;
 	user_addr_t th_kevent_ready_ev;
 	user_addr_t th_kevent_ready_sp;
@@ -128,6 +129,13 @@ struct workqueue {
         uint8_t		wq_kevent_waiters;
         uint8_t		wq_kevent_req;
         uint8_t		wq_kevent_mgr_busy;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+#define N31_WQ_INFL 32
+	uint64_t	wq_infl_udata[N31_WQ_INFL];	/* SMP: ident of events in flight to a wq thread */
+	int16_t		wq_infl_filt[N31_WQ_INFL];
+	void		*wq_infl_th[N31_WQ_INFL];
+	uint32_t	wq_infl_waiters;
+#endif
 #endif
 };
 #define WQ_LIST_INITED		0x01

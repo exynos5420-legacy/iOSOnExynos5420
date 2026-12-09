@@ -8,7 +8,7 @@
  *   - /dev/btwake  (open = wake pin high, close = wake pin low)
  *   - /dev/btreset (open = assert chip reset, close = release chip reset)
  */
-#if defined(BOARD_CONFIG_S5L8740_N31) && !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+#if defined(BOARD_CONFIG_S5L8740_N31)
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -83,6 +83,23 @@ static inline void bt_note_activity(void)
     gBtLastActNs = bt_now_ns();
 }
 
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* chagall: interrupt-driven. The UART0 RX interrupt (pexpert/arm/pe_exynos5420_bt.c) enters gBtPollCall; a timer is
+ * armed only to retry a kern_control backlog that hit ENOBUFS. */
+extern void exy_bt_set_rx_cb(void (*cb)(void));
+static void bt_rx_irq(void)
+{
+    if (gBtPollCall) thread_call_enter(gBtPollCall);
+}
+static void bt_schedule_poll(void)
+{
+    if (gBtPollCall && gBtKctlConnected && gKctlRxHead != gKctlRxTail) {
+        uint64_t deadline = 0;
+        clock_interval_to_deadline(5, 1000000u, &deadline);
+        thread_call_enter_delayed(gBtPollCall, deadline);
+    }
+}
+#else
 static void bt_schedule_poll(void)
 {
     if (!gBtPollCall) return;
@@ -105,6 +122,7 @@ static void bt_schedule_poll(void)
         thread_call_enter_delayed(gBtPollCall, deadline);
     }
 }
+#endif
 
 static void bt_observe_tx_baud_cmd(const uint8_t *buf, uint32_t len)
 {
@@ -227,6 +245,9 @@ static void bt_rx_poll_cb(thread_call_param_t p0, thread_call_param_t p1)
 static errno_t bt_kctl_connect(kern_ctl_ref kctlref, struct sockaddr_ctl *sac, void **unitinfo)
 {
     (void)unitinfo;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    if (!n31_bt_is_online()) return ENXIO;
+#endif
     n31_bt_ensure_power();
     /* Always re-assert BT_WAKE high and allow BCM2076B1 wake settle before BTServer sends HCI_Reset. */
     n31_bt_set_wake(1);
@@ -400,6 +421,9 @@ static int bt_cdev_open(dev_t dev, int flags, int devtype, struct proc *p)
         return 0;
     }
     if (m == BT_MINOR_UART) {
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+        if (!n31_bt_is_online()) return ENXIO;   /* kernel bring-up (patch download) still owns the UART */
+#endif
         lck_mtx_lock(gBtMtx);
         if (gBtKctlConnected) {
             /* Prevent BlueToolXPC from colliding with BTServer's live kern_control H4 stream */
@@ -453,8 +477,12 @@ static int bt_cdev_read(dev_t dev, struct uio *uio, int ioflag)
             lck_mtx_unlock(gBtMtx);
             return EAGAIN;
         }
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+        int err = msleep(&gRxRing, gBtMtx, PCATCH | PZERO, "n31btrx", NULL);   /* woken by the RX interrupt path */
+#else
         struct timespec ts = { 0, 20 * 1000 * 1000 }; /* 20 ms */
         int err = msleep(&gRxRing, gBtMtx, PCATCH | PZERO, "n31btrx", &ts);
+#endif
         if (err && err != EWOULDBLOCK) {
             lck_mtx_unlock(gBtMtx);
             return err;
@@ -597,6 +625,9 @@ void n31_bt_bsd_init(void)
     gBtLckGrp = lck_grp_alloc_init("n31_bt", LCK_GRP_ATTR_NULL);
     gBtMtx    = lck_mtx_alloc_init(gBtLckGrp, LCK_ATTR_NULL);
     gBtPollCall = thread_call_allocate(bt_rx_poll_cb, NULL);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    exy_bt_set_rx_cb(bt_rx_irq);
+#endif
 
     bzero(&gBtTermios, sizeof(gBtTermios));
     gBtTermios.c_cflag = CS8 | CREAD | CLOCAL | CCTS_OFLOW | CRTS_IFLOW;

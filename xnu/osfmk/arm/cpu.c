@@ -96,6 +96,10 @@ extern uint32_t intstack[];     /* bottom */
 
 struct processor BootProcessor;
 cpu_data_t cpu_data_master;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+cpu_data_t *cpu_data_ptr[32];   /* MAX_CPUS; real per-cpu table (the stub in stubs.s was code) */
+extern uint32_t irqstack_top[];
+#endif
 
 enum cpu_class {
     CPU_CLASS_NONE,
@@ -837,6 +841,9 @@ void cpu_bootstrap(void)
     cpu_data_master.cpu_this = &cpu_data_master;
     cpu_data_master.cpu_processor = &BootProcessor;
     cpu_data_master.cpu_int_stack_top = (vm_offset_t)intstack_top;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    cpu_data_master.cpu_irq_stack_top = (vm_offset_t)irqstack_top;
+#endif
 }
 
 /**
@@ -890,7 +897,14 @@ void cpu_init(void)
  */
 int get_cpu_number(void)
 {
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    /* A15 cluster: MPIDR.Aff0 = core 0..3 (core 3 runs cpu1mon) */
+    uint32_t mpidr;
+    __asm__ volatile("mrc p15, 0, %0, c0, c0, 5" : "=r"(mpidr));
+    return (int)(mpidr & 3);
+#else
     return 0;
+#endif
 }
 
 /**
@@ -1065,6 +1079,12 @@ kern_return_t cpu_start(int cpu)
         cpu_machine_init();
         return KERN_SUCCESS;
     }
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    {
+        extern kern_return_t exynos5420_smp_cpu_start(int cpu);
+        return exynos5420_smp_cpu_start(cpu);
+    }
+#endif
 
     return KERN_SUCCESS;
 }

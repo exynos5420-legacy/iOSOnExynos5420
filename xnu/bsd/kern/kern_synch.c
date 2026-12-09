@@ -454,3 +454,14 @@ compute_averunnable(void *arg)
         avg->ldavg[i] = (cexp[i] * avg->ldavg[i] +
             nrun * FSCALE * (FSCALE - cexp[i])) >> FSHIFT;
 }
+
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* chagallte debug (thread dumps): msleep wait message of a BSD thread, or NULL */
+const char *exy_uthread_wmesg(thread_t th);
+const char *
+exy_uthread_wmesg(thread_t th)
+{
+	struct uthread *ut = get_bsdthread_info(th);
+	return (ut && ut->uu_wchan) ? ut->uu_wmesg : NULL;
+}
+#endif

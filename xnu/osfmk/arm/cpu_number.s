@@ -31,7 +31,10 @@
 	.align 2
 	.globl _cpu_number
 _cpu_number:
-#ifdef _ARM_ARCH_7
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	mrc	p15, 0, r0, c0, c0, 5		/* MPIDR.Aff0 */
+	and	r0, r0, #3
+#elif defined(_ARM_ARCH_7)
 	mrc	p15, 0, r0, c13, c0, 3
 	and	r0, r0, #3
 #else

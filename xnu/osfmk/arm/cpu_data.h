@@ -132,6 +132,8 @@ typedef struct cpu_data {
     void* nub;
     void* target;
     void* refCon;
+
+    vm_offset_t cpu_irq_stack_top;  /* CHAGALL SMP: per-cpu IRQ-mode stack (traps_lo.s) */
 } cpu_data_t;
 
 extern cpu_data_t *cpu_data_ptr[];

@@ -396,6 +396,14 @@ kernel_bootstrap_thread(void)
 	 */
 	vm_kernel_addrperm = (vm_offset_t)early_random() | 1;
 
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	{
+		/* boot-arg cpus=N (2..3): bring A15 cores 1..N-1 into the scheduler */
+		extern void exynos5420_smp_start_cpus(void);
+		exynos5420_smp_start_cpus();
+	}
+#endif
+
 	/*
 	 *	Start the user bootstrap.
 	 */

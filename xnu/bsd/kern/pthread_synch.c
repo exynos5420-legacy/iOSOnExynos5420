@@ -65,7 +65,10 @@
 #include <sys/pthread_internal.h>
 #if defined(BOARD_CONFIG_S5L8740_N31)
 #include <sys/eventvar.h>
-static int n31_wq_kevent_wait_loop(struct proc *p, struct workqueue *wq,
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+void n31_wq_infl_clear(struct proc *p);
+#endif
+static int n31_wq_kevent_wait_loop(struct proc *p, struct workqueue *wq, int *out_tok,
     user_addr_t ev_uaddr, user_addr_t data_uaddr, int *out_is_mgr, int allow_retire);
 #endif
 #include <sys/vm.h>
@@ -1484,6 +1487,9 @@ workq_kernreturn(struct proc *p, struct workq_kernreturn_args  *uap, __unused in
 
 			if (uap->item != 0 && uap->affinity > 0)
 				(void)n31_wq_kq_apply_changes(p, uap->item, uap->affinity);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+			n31_wq_infl_clear(p);
+#endif
 
 			if (tl != NULL && tl->th_kevent_loop) {
 				struct workqueue *kwq = tl->th_workq;
@@ -1495,14 +1501,18 @@ workq_kernreturn(struct proc *p, struct workq_kernreturn_args  *uap, __unused in
 				int is_mgr = 0;
 
 				/* Release event-manager serialization token if this thread held it. */
-				if (tl->th_kevent_is_mgr && kwq != NULL) {
+				if ((tl->th_kevent_is_mgr || tl->th_kevent_token) && kwq != NULL) {
+					tl->th_kevent_token = 0;
 					workqueue_lock_spin(p);
 					kwq->wq_kevent_mgr_busy = 0;
 					workqueue_unlock(p);
 					wakeup(&kwq->wq_kevent_mgr_busy);
 				}
 
-				int n = n31_wq_kevent_wait_loop(p, kwq, ev_uaddr, data_uaddr, &is_mgr, 1);
+				int tok = 0;
+				int n = n31_wq_kevent_wait_loop(p, kwq, &tok, ev_uaddr, data_uaddr, &is_mgr, 1);
+				if (n > 0)
+					tl->th_kevent_token = (uint8_t)tok;
 
 				if (n > 0) {
 					if ((uint8_t)is_mgr == tl->th_kevent_is_mgr &&
@@ -1694,6 +1704,95 @@ n31_wq_kevent_maybe_spawn(struct proc *p, struct workqueue *wq)
 	}
 }
 
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* ---- SMP in-flight event tracking ----
+ * A wq thread marks the udata of the event it is about to return to userspace; a thread that
+ * EV_DELETEs that udata waits (bounded) until the in-flight thread is done with it, so
+ * libdispatch cannot free a unote another thread is still handling. */
+static void
+n31_wq_infl_clear_locked(struct workqueue *wq, thread_t th)
+{
+	int i;
+	for (i = 0; i < N31_WQ_INFL; i++)
+		if (wq->wq_infl_th[i] == (void *)th) {
+			wq->wq_infl_th[i] = NULL;
+			wq->wq_infl_udata[i] = 0;
+		}
+}
+
+void
+n31_wq_infl_clear(struct proc *p)
+{
+	struct workqueue *wq;
+	int wake = 0;
+
+	workqueue_lock_spin(p);
+	wq = (struct workqueue *)p->p_wqptr;
+	if (wq != NULL) {
+		n31_wq_infl_clear_locked(wq, current_thread());
+		wake = wq->wq_infl_waiters != 0;
+	}
+	workqueue_unlock(p);
+	if (wake)
+		wakeup(&wq->wq_infl_waiters);
+}
+
+void
+n31_wq_infl_set(struct proc *p, uint64_t ident, int16_t filt)
+{
+	struct workqueue *wq;
+	int i;
+
+	workqueue_lock_spin(p);
+	wq = (struct workqueue *)p->p_wqptr;
+	if (wq != NULL) {
+		n31_wq_infl_clear_locked(wq, current_thread());
+		for (i = 0; i < N31_WQ_INFL; i++)
+			if (wq->wq_infl_th[i] == NULL) {
+				wq->wq_infl_th[i] = (void *)current_thread();
+				wq->wq_infl_udata[i] = ident;
+				wq->wq_infl_filt[i] = filt;
+				break;
+			}
+	}
+	workqueue_unlock(p);
+}
+
+/* after deleting udata: wait (max ~1 s) while another thread still has it in flight */
+void
+n31_wq_infl_wait(struct proc *p, uint64_t ident, int16_t filt)
+{
+	struct workqueue *wq;
+	int i, busy, tries;
+	static uint32_t to_logs;
+
+	for (tries = 0; tries < 20; tries++) {
+		workqueue_lock_spin(p);
+		wq = (struct workqueue *)p->p_wqptr;
+		busy = 0;
+		if (wq != NULL && (wq->wq_flags & WQ_EXITING) == 0)
+			for (i = 0; i < N31_WQ_INFL; i++)
+				if (wq->wq_infl_th[i] != NULL && wq->wq_infl_th[i] != (void *)current_thread() &&
+				    wq->wq_infl_udata[i] == ident && wq->wq_infl_filt[i] == filt)
+					busy = 1;
+		if (!busy) {
+			workqueue_unlock(p);
+			return;
+		}
+		wq->wq_infl_waiters++;
+		assert_wait_timeout((caddr_t)&wq->wq_infl_waiters, THREAD_UNINT, 50, 1000 * NSEC_PER_USEC);
+		workqueue_unlock(p);
+		thread_block(THREAD_CONTINUE_NULL);
+		workqueue_lock_spin(p);
+		wq->wq_infl_waiters--;
+		workqueue_unlock(p);
+	}
+	if (to_logs++ < 20)
+		printf("EXY kev infl wait timeout %s(%d) id=%llx filt=%d\n", p->p_comm, p->p_pid, ident, filt);
+}
+
+#endif
+
 void
 n31_workqueue_ensure_kevent_thread(struct proc *p)
 {
@@ -1706,7 +1805,7 @@ n31_workqueue_ensure_kevent_thread(struct proc *p)
 }
 
 static int
-n31_wq_kevent_wait_loop(struct proc *p, struct workqueue *wq, user_addr_t ev_uaddr,
+n31_wq_kevent_wait_loop(struct proc *p, struct workqueue *wq, int *out_tok, user_addr_t ev_uaddr,
 			user_addr_t data_uaddr, int *out_is_mgr, int allow_retire)
 {
 	int n = 0;
@@ -1737,7 +1836,15 @@ n31_wq_kevent_wait_loop(struct proc *p, struct workqueue *wq, user_addr_t ev_uad
 		wq->wq_kevent_waiters--;
 	if (n > 0) {
 		/* Serialize Event Manager (is_mgr=1): libdispatch traps if 2 mgr threads run concurrently! */
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+		/* SMP: the compat kq layer may hand manager-owned (muxnote) events to any kevent
+		 * thread; on one core they never overlapped.  Serialize ALL kevent deliveries per
+		 * process until KEVENT_RETURN, like the uniprocessor kernel did implicitly. */
+		*out_tok = 0;
 		if (*out_is_mgr) {
+#else
+		if (*out_is_mgr) {
+#endif
 			while (wq->wq_kevent_mgr_busy && (wq->wq_flags & WQ_EXITING) == 0) {
 				assert_wait((caddr_t)&wq->wq_kevent_mgr_busy, THREAD_UNINT);
 				workqueue_unlock(p);
@@ -1751,6 +1858,9 @@ n31_wq_kevent_wait_loop(struct proc *p, struct workqueue *wq, user_addr_t ev_uad
 				return -1;
 			}
 			wq->wq_kevent_mgr_busy = 1;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+			*out_tok = 1;
+#endif
 		}
 		n31_wq_kevent_maybe_spawn(p, wq);
 	} else {
@@ -1770,10 +1880,11 @@ n31_wq_kevent_enter(struct proc *p, thread_t th, struct threadlist *tl)
 	uint32_t ev_uaddr = (pthread_addr - C_32_STK_ALIGN - 640U) & ~15U;
 	uint32_t data_uaddr = (ev_uaddr - 16384U) & ~15U;
 	uint32_t new_sp = data_uaddr - 16U;
-	int is_mgr = 0;
-	int n = n31_wq_kevent_wait_loop(p, wq, ev_uaddr, data_uaddr, &is_mgr, 0);
+	int is_mgr = 0, tok = 0;
+	int n = n31_wq_kevent_wait_loop(p, wq, &tok, ev_uaddr, data_uaddr, &is_mgr, 0);
 
 	if (n > 0) {
+		tl->th_kevent_token = (uint8_t)tok;
 		tl->th_kevent_is_mgr = (uint8_t)is_mgr;
 		tl->th_kevent_ready_ev = ev_uaddr;
 		tl->th_kevent_ready_n = (uint8_t)n;

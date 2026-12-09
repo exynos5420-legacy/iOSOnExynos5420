@@ -107,12 +107,16 @@ UNIMPLEMENTED_STUB(_hibernate_vm_unlock)
 UNIMPLEMENTED_STUB(_kdb_on)
 UNIMPLEMENTED_STUB(_ml_nofault_copydeclare_stub)
 UNIMPLEMENTED_STUB(_sdt_invop)
+#if !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 UNIMPLEMENTED_STUB(_slave_machine_init)
+#endif
 UNIMPLEMENTED_STUB(_tempDTraceTrapHook)
 UNIMPLEMENTED_STUB(_thread_kdb_return)
 
 UNIMPLEMENTED_STUB(_chudxnu_thread_ast)
+#if !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 UNIMPLEMENTED_STUB(_cpu_data_ptr)
+#endif
 UNIMPLEMENTED_STUB(_cpu_exit_wait)
 UNIMPLEMENTED_STUB(_cpuid_cpusubtype)
 UNIMPLEMENTED_STUB(_cpuid_cputype)

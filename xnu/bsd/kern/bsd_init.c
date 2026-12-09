@@ -970,8 +970,8 @@ bsd_init(void)
 	        extern void n31_usbmux_bsd_ready(void);
 	        extern void n31_user_ethernet_init(void);
 	        extern void n31_idle_reclaim_init(void);
-#if !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 	        n31_bt_bsd_init();
+#if !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 	        n31_usbmux_bsd_ready();
 	        n31_user_ethernet_init();
 #endif
@@ -1171,6 +1171,8 @@ lightning_bolt(__unused void *dummy)
 		if (lbolt_sec >= 20u) {
 			extern void exy_dvfs_tick(void);
 			exy_dvfs_tick();
+			extern void exy_sched_rescue(void);
+			exy_sched_rescue();
 			extern void exy_battery_tick(void);
 			exy_battery_tick();
 			extern void exy_touch_tick(void);
@@ -1195,6 +1197,26 @@ lightning_bolt(__unused void *dummy)
 			kprintf("\n");
 		}
 #if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+		{
+			extern volatile uint32_t exy_dump_all_req;
+			extern void exy_dump_task_kthreads(task_t, const char *, int);
+			if (exy_dump_all_req) {
+				exy_dump_all_req = 0;
+				kprintf("EXY KT dump t=%us\n", lbolt_sec);
+				proc_list_lock();
+				proc_t kp;
+				LIST_FOREACH(kp, &allproc, p_list) {
+					if (kp->task)
+						exy_dump_task_kthreads(kp->task, kp->p_comm, kp->p_pid);
+				}
+				proc_list_unlock();
+				{
+					extern void exy_knote_dump_pending(void);
+					exy_knote_dump_pending();
+				}
+				kprintf("EXY KT end\n");
+			}
+		}
 		if (lbolt_sec >= 60u && (lbolt_sec % (lbolt_sec <= 900u ? 30u : 120u)) == 0u) {
 			extern uint32_t exy_task_cpu_ms(task_t);
 			extern void exy_dump_task_threads(task_t, const char *);

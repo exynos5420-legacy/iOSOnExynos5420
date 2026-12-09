@@ -27,6 +27,7 @@
 #include <arm/pmap.h>
 
 #include "pe_exynos5420_GIC.h"
+extern uint64_t mach_absolute_time(void);   /* no prototype in pexpert: implicit int truncated it */
 #include "pe_exynos5420_MCT.h"
 
 #define KPRINTF_PREFIX  "PE_EXYNOS5420: "
@@ -56,9 +57,19 @@ static inline void exy_clean_line(volatile void *p)
 	__asm__ volatile("mcr p15, 0, %0, c7, c10, 1" :: "r"((uintptr_t)p & ~(EXY_CACHE_LINE - 1u)) : "memory");
 }
 
+
 void exy_putc(char c)
 {
-	uint32_t p = __sync_fetch_and_add(&exy_log.pos, 1u);
+	uint32_t p, sctlr;
+
+	/* Before cache_initialize() the D-cache is off: exclusives on shareable (SMP) memory
+	 * then need an external global monitor, which Exynos DRAM lacks, so strex never
+	 * succeeds.  Only core 0 runs that early: a plain increment is enough. */
+	__asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
+	if (sctlr & (1u << 2))
+		p = __sync_fetch_and_add(&exy_log.pos, 1u);
+	else
+		p = exy_log.pos++;
 	volatile char *slot = &exy_log.buf[p % EXY_LOG_SIZE];
 
 	*slot = c;
@@ -100,15 +111,123 @@ static void exynos5420_uart_init(void)
 
 /* ---- framebuffer: FIMD1, left scanning by sboot ---- */
 
-static vm_offset_t gFimdTiming;
+static vm_offset_t gFimdTiming, gFimdBase;
 volatile uint32_t gExyPanelTriggers;
+
+/*
+ * Command-mode (i80) panel, interrupt-driven (as mainline exynos_drm_fimd: VIDINTCON0_INT_I80IFDONE): a present
+ * triggers one transfer of the frame to the panel; the FIMD1 "i80 done" interrupt (combiner 18 input 5 -> GIC 50)
+ * ends it and, if another present came in meanwhile, starts the next one. Nothing is sent while the screen does not
+ * change. Until the first i80-done interrupt has been seen (early boot, -v console) the old behaviour stays:
+ * every call triggers and the MCT tick refreshes at 20 Hz.
+ */
+#define EXY_FIMD1_PHYS          0x14400000u
+#define EXY_VIDINTCON0          0x130u
+#define EXY_VIDINTCON1          0x134u
+#define VIDINTCON0_INT_ENABLE   (1u << 0)
+#define VIDINTCON0_INT_I80DONE  (1u << 17)
+#define VIDINTCON0_INT_SYSSUB   (1u << 19)
+#define VIDINTCON1_INT_I80      (1u << 2)
+#define EXY_COMBINER_PHYS       0x10440000u
+#define GIC_FIMD1_COMBINED      (32u + 18u)
+
+volatile uint32_t gExyI80Irqs, gExyPanelCoalesced, gExyPanelRecover;
+static volatile uint32_t gTrigBusy, gTrigPending;
+static volatile uint64_t gTrigAt;
+
+static inline void panel_trigger_hw(void)
+{
+	gTrigAt = mach_absolute_time();
+	REG32(gFimdTiming + EXY_FIMD_TRIGCON) |= 3u;   /* TRGMODE | SWTRGCMD */
+	gExyPanelTriggers++;
+}
 
 void exynos5420_panel_trigger(void)
 {
 	if (!gFimdTiming)
 		return;
-	REG32(gFimdTiming + EXY_FIMD_TRIGCON) |= 3u;   /* TRGMODE | SWTRGCMD */
-	gExyPanelTriggers++;
+	if (!gExyI80Irqs) {                          /* interrupt path not proven (yet): trigger every time */
+		panel_trigger_hw();
+		return;
+	}
+	gTrigPending = 1;
+	__asm__ volatile("dmb ish" ::: "memory");
+	if (__sync_bool_compare_and_swap(&gTrigBusy, 0, 1)) {
+		gTrigPending = 0;
+		panel_trigger_hw();
+	} else
+		gExyPanelCoalesced++;
+}
+
+static void exy_fimd_irq(unsigned int id, void *arg)
+{
+	(void)id; (void)arg;
+	uint32_t v = REG32(gFimdBase + EXY_VIDINTCON1);
+	if (!(v & VIDINTCON1_INT_I80))
+		return;
+	REG32(gFimdBase + EXY_VIDINTCON1) = VIDINTCON1_INT_I80;
+	gExyI80Irqs++;
+	gTrigBusy = 0;
+	__asm__ volatile("dmb ish" ::: "memory");
+	if (gTrigPending && __sync_bool_compare_and_swap(&gTrigBusy, 0, 1)) {
+		gTrigPending = 0;
+		panel_trigger_hw();
+	}
+}
+
+/* iOS presents (pe_exynos5420_FB.c): after the first one the legacy refresh only runs while frames are coming in */
+static volatile uint64_t gPresentAt;
+static int gPanelAlways;                         /* boot-arg exy_panel_refresh=1: old unconditional 20 Hz */
+volatile uint32_t gExyPanelPresents, gExyPanelIdleSkips;
+void exynos5420_panel_present(void)
+{
+	gPresentAt = mach_absolute_time();
+	gExyPanelPresents++;
+	exynos5420_panel_trigger();
+}
+
+/* MCT tick (core 0, 20 Hz check): legacy refresh until the interrupt works, then only lost-interrupt recovery.
+ * Legacy refresh = re-send the frame so a present that hit a busy transfer still lands; skipped when the screen
+ * has not changed for 200 ms (a 2560x1600 frame is 16 MB of DRAM reads per trigger). */
+void exynos5420_panel_tick(void)
+{
+	if (!gExyI80Irqs) {
+		if (!gFimdTiming)
+			return;
+		if (!gPanelAlways && gExyPanelPresents && mach_absolute_time() - gPresentAt > 24000000ull / 5u) {
+			gExyPanelIdleSkips++;
+			return;
+		}
+		panel_trigger_hw();
+		return;
+	}
+	if (gTrigBusy && mach_absolute_time() - gTrigAt > 24000000ull / 10u) {   /* no i80 done for 100 ms */
+		gExyPanelRecover++;
+		gTrigBusy = 0;
+		exynos5420_panel_trigger();
+	}
+}
+
+/* thread context, after the GIC is up (N31Peripherals start); boot-arg exy_panel_poll=1 keeps the 20 Hz refresh */
+void exy_panel_irq_init(void)
+{
+	int poll = 0;
+	vm_offset_t comb;
+	if (PE_parse_boot_argn("exy_panel_refresh", &poll, sizeof(poll)) && poll)
+		gPanelAlways = 1;
+	poll = 0;
+	if (PE_parse_boot_argn("exy_panel_poll", &poll, sizeof(poll)) && poll)
+		return;
+	gFimdBase = ml_io_map(EXY_FIMD1_PHYS, 0x1000);
+	comb = ml_io_map(EXY_COMBINER_PHYS, 0x1000);
+	if (!gFimdBase || !comb || !gFimdTiming)
+		return;
+	REG32(gFimdBase + EXY_VIDINTCON1) = VIDINTCON1_INT_I80 | 7u;
+	REG32(gFimdBase + EXY_VIDINTCON0) = (REG32(gFimdBase + EXY_VIDINTCON0) & ~VIDINTCON0_INT_SYSSUB) |
+	                                    VIDINTCON0_INT_ENABLE | VIDINTCON0_INT_I80DONE;
+	exynos5420_irq_register(GIC_FIMD1_COMBINED, exy_fimd_irq, 0, 1u);
+	REG32(comb + 0x40u) = 1u << (2 * 8 + 5);                /* combiner group 18 input 5 (FIMD1 vsync / i80) */
+	kprintf(KPRINTF_PREFIX "panel: i80-done interrupt armed (VIDINTCON0 %08x)\n", REG32(gFimdBase + EXY_VIDINTCON0));
 }
 
 static void exynos5420_framebuffer_init(void)

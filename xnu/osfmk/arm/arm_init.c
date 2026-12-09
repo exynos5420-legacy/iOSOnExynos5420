@@ -182,6 +182,13 @@ void arm_init(boot_args * args)
     ios7leo_checkpoint(args,8);
     ios7leo_forget_early_maps();
 #endif
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    /* SMP: kernel memory is mapped shareable from arm_vm_init on.  With the D-cache off,
+     * ldrex/strex on shareable memory never succeed on Exynos (no external global
+     * monitor), so every spinlock/atomic would hang.  Turn the caches on first.
+     * (cache_initialize only sets SCTLR C/I/Z; the later call is then a no-op.) */
+    cache_initialize();
+#endif
     arm_vm_init(maxMem, args);
 
     /*

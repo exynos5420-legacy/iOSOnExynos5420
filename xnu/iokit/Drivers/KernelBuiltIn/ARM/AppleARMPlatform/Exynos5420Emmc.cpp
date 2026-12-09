@@ -31,10 +31,18 @@ extern "C" {
 #include <vm/pmap.h>
 #include <kern/clock.h>
 vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+typedef void (*exy_irq_handler_t)(unsigned int id, void *arg);
+int exynos5420_irq_register(unsigned int id, exy_irq_handler_t fn, void *arg, uint32_t cpumask);
+boolean_t ml_get_interrupts_enabled(void);
+wait_result_t assert_wait_timeout(event_t event, wait_interrupt_t interruptible, uint32_t interval, uint32_t scale_factor);
+wait_result_t thread_block(thread_continue_t continuation);
+kern_return_t clear_wait(thread_t thread, wait_result_t result);
 }
 
 #define MSHC_PA         0x12200000u
 #define MSHC_CTRL       0x000
+#define MSHC_INTMASK    0x024
+#define MSHC_MINTSTS    0x040
 #define MSHC_BLKSIZ     0x01c
 #define MSHC_BYTCNT     0x020
 #define MSHC_CMDARG     0x028
@@ -50,6 +58,9 @@ vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 #define MSHC_MPSCTRL0   0x120c
 #define MPSCTRL_BYPASS  ((1u<<7)|(1u<<6)|(1u<<5)|(1u<<4)|(1u<<0))
 #define MSHC_ERRS       0xbfc2u
+#define MSHC_DTO        (1u << 3)
+#define MSHC_ACD        (1u << 14)
+#define GIC_MSHC0       (32u + 75u)       /* mmc_0: GIC_SPI 75 (exynos5420.dtsi) */
 
 #define IDMAC_OWN   (1u << 31)
 #define IDMAC_CH    (1u << 4)
@@ -79,6 +90,53 @@ uint32_t gExyEmmcStats[4];                      /* reads, writes, sectors, error
 
 static inline uint32_t mrd(unsigned off) { uint32_t v = gMshc[off / 4]; __asm__ volatile("dsb" ::: "memory"); return v; }
 static inline void mwr(unsigned off, uint32_t v) { __asm__ volatile("dsb" ::: "memory"); gMshc[off / 4] = v; }
+
+/* ---- interrupt-driven completion: the ISR latches MINTSTS, the issuing thread sleeps ---- */
+static volatile uint32_t gEmmcIrqSt;
+static bool gEmmcIrq;                           /* MSHC0 line claimed */
+uint32_t gExyEmmcIrqs;
+
+static void emmc_isr(unsigned int, void *)
+{
+    uint32_t st = mrd(MSHC_MINTSTS);
+    if (!st) return;
+    mwr(MSHC_RINTSTS, st);
+    __sync_fetch_and_or(&gEmmcIrqSt, st);
+    gExyEmmcIrqs++;
+    thread_wakeup_prim((event_t)&gEmmcIrqSt, FALSE, THREAD_AWAKENED);
+}
+
+/* Wait until all of `want` (or any error) has been latched; sleeps when it may, spins otherwise.
+ * Returns the latched status, with bit 31 set on timeout. */
+static uint32_t emmc_wait_irq(uint32_t want, uint32_t us)
+{
+    uint64_t deadline = mach_absolute_time() + (uint64_t)us * 24u;
+    bool can_sleep = gEmmcIrq && ml_get_interrupts_enabled();
+    for (;;) {
+        uint32_t st = gEmmcIrqSt;
+        if (!can_sleep) st |= mrd(MSHC_RINTSTS);
+        if ((st & MSHC_ERRS) || (st & want) == want) return st;
+        uint64_t now = mach_absolute_time();
+        if (now > deadline) return st | (1u << 31);
+        if (!can_sleep) continue;
+        uint32_t left_us = (uint32_t)((deadline - now) / 24u) + 1u;
+        assert_wait_timeout((event_t)&gEmmcIrqSt, THREAD_UNINT, left_us, NSEC_PER_USEC);
+        st = gEmmcIrqSt;
+        if ((st & MSHC_ERRS) || (st & want) == want) { clear_wait(current_thread(), THREAD_AWAKENED); return st; }
+        thread_block(THREAD_CONTINUE_NULL);
+    }
+}
+
+/* Card busy (STATUS bit 9) after writes: no interrupt for it on this controller - sleep 1 ms between checks. */
+static bool emmc_wait_not_busy(uint32_t us)
+{
+    uint64_t deadline = mach_absolute_time() + (uint64_t)us * 24u;
+    while (mrd(MSHC_STATUS) & (1u << 9)) {
+        if (mach_absolute_time() > deadline) return false;
+        if (ml_get_interrupts_enabled()) IOSleep(1);
+    }
+    return true;
+}
 
 static void dc_clean_inv(const void *p, uint32_t len)
 {
@@ -112,7 +170,7 @@ static uint32_t emmc_xfer1(uint32_t lba, uint32_t n, bool write)
 {
     uint32_t bytes = n * 512u, st = 0, nd = 0;
 
-    mshc_wait(MSHC_STATUS, 1u << 9, 0, 1000000);    /* card not busy */
+    emmc_wait_not_busy(1000000);                    /* card not busy */
 
     dc_clean_inv(gBounce, bytes);
     for (uint32_t off = 0; off < bytes; off += IDMAC_DESC_BYTES, nd++) {
@@ -132,6 +190,9 @@ static uint32_t emmc_xfer1(uint32_t lba, uint32_t n, bool write)
     mwr(MSHC_RINTSTS, ~0u);
     mwr(MSHC_IDSTS, ~0u);
     mwr(MSHC_IDINTEN, 0);
+    gEmmcIrqSt = 0;
+    if (gEmmcIrq)                                               /* data over, auto-stop done, errors */
+        mwr(MSHC_INTMASK, MSHC_DTO | MSHC_ACD | MSHC_ERRS);
 
     mwr(MSHC_CTRL, mrd(MSHC_CTRL) | (1u << 25));                /* USE_IDMAC */
     mwr(MSHC_BMOD, (1u << 7) | (1u << 1));                      /* IDMAC enable, fixed burst */
@@ -145,17 +206,13 @@ static uint32_t emmc_xfer1(uint32_t lba, uint32_t n, bool write)
     cmd |= (n > 1) ? ((1u << 12) | (write ? 25 : 18)) : (write ? 24 : 17);
     mwr(MSHC_CMD, cmd);
 
-    uint64_t deadline = mach_absolute_time() + 2000000ull * 24u;      /* 2 s */
-    for (;;) {
-        st = mrd(MSHC_RINTSTS);
-        if (st & MSHC_ERRS) goto fail;
-        if (st & (1u << 3)) break;                                   /* DTO */
-        if (mach_absolute_time() > deadline) { st |= 1u << 31; goto fail; }
-    }
+    st = emmc_wait_irq(MSHC_DTO, 2000000);                          /* data over, 2 s */
+    if (st & (MSHC_ERRS | (1u << 31))) goto fail;
     if (n > 1)
-        mshc_wait(MSHC_RINTSTS, 1u << 14, 1u << 14, 500000);        /* auto-stop done */
+        (void)emmc_wait_irq(MSHC_DTO | MSHC_ACD, 500000);           /* auto-stop done */
     if (write)
-        mshc_wait(MSHC_STATUS, 1u << 9, 0, 2000000);                /* programming */
+        emmc_wait_not_busy(2000000);                                /* programming */
+    mwr(MSHC_INTMASK, 0);
     mwr(MSHC_RINTSTS, ~0u);
     if (!write)
         dc_inv(gBounce, bytes);
@@ -164,6 +221,7 @@ static uint32_t emmc_xfer1(uint32_t lba, uint32_t n, bool write)
     return 0;
 
 fail:
+    mwr(MSHC_INTMASK, 0);
     if (!gExyEmmcErr[0] && !gExyEmmcErr[2]) {
         gExyEmmcErr[0] = lba; gExyEmmcErr[1] = n | ((uint32_t)write << 31);
         gExyEmmcErr[2] = st | 1; gExyEmmcErr[3] = mrd(MSHC_STATUS);
@@ -197,6 +255,15 @@ static bool emmc_hw_init(void)
     mwr(MSHC_MPSBEGIN0, 0);
     mwr(MSHC_MPSEND0, 0xFFFFFFFFu);
     mwr(MSHC_MPSCTRL0, MPSCTRL_BYPASS);
+    /* interrupt-driven completion (boot-arg emmc_poll=1 keeps the old spin) */
+    uint32_t pollmode = 0;
+    (void)PE_parse_boot_argn("emmc_poll", &pollmode, sizeof(pollmode));
+    if (!pollmode) {
+        mwr(MSHC_INTMASK, 0);
+        mwr(MSHC_RINTSTS, ~0u);
+        mwr(MSHC_CTRL, mrd(MSHC_CTRL) | (1u << 4));             /* INT_ENABLE */
+        gEmmcIrq = exynos5420_irq_register(GIC_MSHC0, emmc_isr, NULL, 1u) == 0;
+    }
     return true;
 }
 

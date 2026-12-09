@@ -35,6 +35,20 @@
 #include <assym.s>
 #include <mach/arm/asm.h>
 
+/*
+ * IRQ-mode stack.  CHAGALL SMP: every core has its own, found through the current
+ * thread's cpu_data (only sp is free at this point; TPIDRPRW is always a thread).
+ */
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+#define LOAD_IRQ_STACK \
+    mrc     p15, 0, sp, c13, c0, 4 ; \
+    ldr     sp, [sp, MACHINE_THREAD_CPU_DATA] ; \
+    ldr     sp, [sp, CPU_IRQ_STACK_TOP]
+#else
+#define LOAD_IRQ_STACK \
+    LOAD_ADDR(sp, irqstack_top)
+#endif
+
 /**
  * fleh_reset
  *
@@ -522,12 +536,12 @@ irqhandler_from_user:
     mrs     r0, spsr
     str     r0, [sp, #0x40]
     mov     r5, sp
-    LOAD_ADDR(sp, irqstack_top)
+    LOAD_IRQ_STACK
     b       irq_join
 
 irqhandler_from_kernel:
     /* Set up IRQ stack */
-    LOAD_ADDR(sp, irqstack_top)
+    LOAD_IRQ_STACK
 
     /* Now save the registers */
     sub     sp, sp, #0x50
@@ -671,7 +685,7 @@ restore_kernel_context:
  * vector panic helper.
  */
 irqvec_panic:
-    LOAD_ADDR(sp, irqstack_top)
+    LOAD_IRQ_STACK
     mov     r1, r0
     adr     r0, vecPanicString
     blx     _panic

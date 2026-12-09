@@ -338,7 +338,11 @@ _lock_done_enter:
     SMP_DMB
     ldrex       r1, [r0]
     ands        r2, r1, #1
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    bne         rwld_ilk_busy
+#else
     bne         rwldpanic
+#endif
     LoadConstantToReg(0xFFFF0000, r3)
     ands        r2, r1, r3
     beq         rwldexcl
@@ -381,6 +385,11 @@ rwldstore:
     ldmfd       sp!,{r0,r3,r7,lr}
     mov         r0, r3
     bx          lr
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+rwld_ilk_busy:
+    clrex
+    b           _lock_done_enter
+#endif
 rwldpanic:
     mov         r2, r1
     mov         r1, r0
@@ -437,7 +446,11 @@ EnterARM(lock_write_to_read)
     SMP_DMB
     ldrex       r1, [r0]
     ands        r2, r1, #1
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    bne         rwlst_ilk_busy
+#else
     bne         rwlstexit
+#endif
     and         r2, r1, #2
     ands        r3, r1, #4
     mov         r3, #6
@@ -458,6 +471,11 @@ EnterARM(lock_write_to_read)
     add         r0, r0, #8
     LOAD_ADDR(r12, thread_wakeup)
     bx          r12
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+rwlst_ilk_busy:
+    clrex
+    b           _lock_write_to_read
+#endif
 rwlstexit:
     mov         r2, r1
     mov         r1, r0
@@ -499,6 +517,48 @@ mluloop:
     
     b           mluloop
 lmuslow:
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    /* SMP: bit 0 may just be another core's interlock.  Take it with ldrex/strex, then
+     * wake a waiter if bit 1 is set, else simply release. */
+    clrex
+    stmfd       sp!,{r0,r1,r7,lr}
+    add         r7, sp, #8
+    LoadLockHardwareRegister(r12)
+    IncrementPreemptLevel(r12, r2)
+lmu_ilk:
+    ldrex       r3, [r0]
+    tst         r3, #1
+    bne         lmu_ilk_spin
+    orr         r2, r3, #1
+    strex       r1, r2, [r0]
+    cmp         r1, #0
+    bne         lmu_ilk
+    dmb         ish
+    bic         r1, r3, #3
+    cmp         r1, r12
+    bne         lmupanic
+    tst         r3, #2
+    beq         lmu_nowaiter
+    blx         _lck_mtx_unlock_wakeup
+    ldmfd       sp!,{r0,r1,r7,lr}
+    ldr         r1, [r0]
+    and         r3, r1, #2
+    dmb         ish
+    str         r3, [r0]
+    b           __enable_preemption
+lmu_nowaiter:
+    ldmfd       sp!,{r0,r1,r7,lr}
+    mov         r3, #0
+    dmb         ish
+    str         r3, [r0]
+    b           __enable_preemption
+lmu_ilk_spin:
+    clrex
+    ldr         r3, [r0]
+    tst         r3, #1
+    bne         lmu_ilk_spin
+    b           lmu_ilk
+#else
 #ifdef NO_EXCLUSIVES
     msr         cpsr_cf, r9
 #endif
@@ -519,6 +579,7 @@ lmuslow:
     ldr         r1, [r0]
     and         r3, r1, #2
     str         r3, [r0]
+#endif
 lmuret:
     b           __enable_preemption
 lmupanic:
@@ -555,6 +616,34 @@ mlckretry:
 #endif 
     bx      lr
 mlckslow:
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    clrex
+    stmfd   sp!,{r0,r1,r7,lr}
+    add     r7, sp, #8
+    LoadLockHardwareRegister(r12)
+    IncrementPreemptLevel(r12, r2)
+mlck_ilk:
+    ldrex   r3, [r0]
+    tst     r3, #1
+    bne     mlck_ilk_spin
+    orr     r2, r3, #1
+    strex   r1, r2, [r0]
+    cmp     r1, #0
+    bne     mlck_ilk
+    dmb     ish
+    /* interlock held; r3 = owner | waiters as seen when taking it */
+    orr     r3, r3, #1
+    bics    r1, r3, #3
+    bne     mlckwait
+    b       mlck_acquire
+mlck_ilk_spin:
+    clrex
+    ldr     r3, [r0]
+    tst     r3, #1
+    bne     mlck_ilk_spin
+    b       mlck_ilk
+mlck_acquire:
+#else
 #ifdef NO_EXCLUSIVES
     msr     cpsr_cf, r2
 #endif
@@ -569,12 +658,14 @@ mlckslow:
     bne     mlckwait
     orr     r3, r3, #1
     str     r3, [r0]
+#endif
     blx     _lck_mtx_lock_acquire
     ands    r0, r0, r0
     ldmfd   sp!,{r0,r1,r7,lr}
     LoadLockHardwareRegister(r12)
     mov     r3, r12
     orrne   r3, r3, #2
+    SMP_DMB
     str     r3, [r0]
     b       __enable_preemption
 mlckwait:
@@ -624,6 +715,35 @@ lmtstart:
     mov         r0, #1
     bx          lr
 lmtslow:
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    clrex
+    mov         r1, #0
+    stmfd       sp!, {r0,r1,r7,lr}
+    add         r7, sp, #8
+    IncrementPreemptLevel(r12, r2)
+lmt_ilk:
+    ldrex       r3, [r0]
+    bics        r2, r3, #3
+    bne         lmt_owned               /* someone owns it: fail */
+    tst         r3, #1
+    bne         lmt_ilk_spin
+    orr         r2, r3, #1
+    strex       r1, r2, [r0]
+    cmp         r1, #0
+    bne         lmt_ilk
+    dmb         ish
+    b           lmt_acquire
+lmt_owned:
+    clrex
+    b           lmtret
+lmt_ilk_spin:
+    clrex
+    ldr         r3, [r0]
+    tst         r3, #1
+    bne         lmt_ilk_spin
+    b           lmt_ilk
+lmt_acquire:
+#else
 #ifdef NO_EXCLUSIVES
     msr         cpsr_cf, r2
 #endif
@@ -638,12 +758,14 @@ lmtslow:
     bne         lmtret
     orr         r3, r3, #1
     str         r3, [r0]
+#endif
     blx         _lck_mtx_lock_acquire
     ands        r0, r0, r0
     ldmfd       sp!,{r0,r1,r7,lr}
     LoadLockHardwareRegister(r12)
     mov         r3, r12
     orrne       r3, r3, #2
+    SMP_DMB
     str         r3, [r0]
     mov         r1, #1
     stmfd       sp!,{r0,r1,r7,lr}
@@ -710,7 +832,11 @@ EnterARM(lck_rw_try_lock_shared)
     SMP_DMB
     ldrex   r1, [r0]
     ands    r2, r1, #1
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    bne     rwtls_ilk_busy
+#else
     bne     rwtlspanic
+#endif
     ands    r2, r1, #0xC
     bne     rwtlsopt
 rwtlsloopres:
@@ -735,6 +861,11 @@ rwtlsopt:
 rwtlsfail:
     mov     r0, #0
     bx      lr
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+rwtls_ilk_busy:
+    clrex
+    b       _lck_rw_try_lock_shared
+#endif
 rwtlspanic:
     mov     r2, r1
     mov     r1, r0
@@ -755,7 +886,11 @@ EnterARM(lck_rw_try_lock_exclusive)
     SMP_DMB
     ldrex   r1, [r0]
     ands    r2, r1, #1
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    bne     rwtle_ilk_busy
+#else
     bne     rwtlepanic
+#endif
     LoadConstantToReg(0xFFFF0009, r3)
     ands    r2, r1, r3
     bne     rwtlefail
@@ -774,6 +909,11 @@ EnterARM(lck_rw_try_lock_exclusive)
 rwtlefail:
     mov     r0, #0
     bx      lr
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+rwtle_ilk_busy:
+    clrex
+    b       _lck_rw_try_lock_exclusive
+#endif
 rwtlepanic:
     mov     r2, r1
     mov     r1, r0

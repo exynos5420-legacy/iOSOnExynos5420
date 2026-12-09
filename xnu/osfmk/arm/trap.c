@@ -504,7 +504,15 @@ arm_emulate_user_alignment_fault(abort_information_context_t *ctx, uint32_t dfar
     return FALSE;
 }
 
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* SMP: recursion is per core (the count is dropped before vm_fault, with IRQs still
+ * masked, so the thread cannot migrate between ++ and --). */
+#include <kern/cpu_number.h>
+static int __abort_count_cpu[4];
+#define __abort_count (__abort_count_cpu[cpu_number() & 3])
+#else
 static int __abort_count = 0;
+#endif
 void sleh_abort(void *context, int reason)
 {
 #if BOARD_CONFIG_QSD8250_LEO
@@ -917,6 +925,12 @@ void sleh_abort(void *context, int reason)
                          proc_name_address(thread->task->bsd_info),
                          proc_pid(thread->task->bsd_info), dfar, map, map->pmap,
                          ifsr_to_human(dfsr));
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+                    {
+                        extern void exy_kring_dump(int pid);
+                        exy_kring_dump(proc_pid(thread->task->bsd_info));
+                    }
+#endif
 #if BOARD_CONFIG_QSD8250_LEO
                     {
                         const abort_information_context_t *diag =

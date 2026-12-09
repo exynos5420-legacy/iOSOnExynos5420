@@ -197,6 +197,9 @@ void l2_map_linear_range(uint32_t pa_cache_start, uint32_t phys_start,
 #if defined(BOARD_CONFIG_S5L8740_N31)
         /* Outer & Inner Write-Back, Write-Allocate (TEX=101, C=0, B=1). */
         *ptv |= (MMU_TEXCB_CA_WB_WA << 2) | ((4u | MMU_TEXCB_CA_WB_WA) << 6);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+        *ptv |= 0x400;          /* S: shareable (SMP) */
+#endif
 #else
         /* Writethrough, no write allocate. */
         *ptv |= (MMU_TEXCB_CA_WT_NWA << 2);
@@ -420,10 +423,17 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
     extern void n31_vm_will_switch(void);
     n31_vm_will_switch();
 #endif
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
     set_mmu_ttb(cpu_ttb);
     set_mmu_ttb_alt(cpu_ttb);
     set_mmu_ttbcr(2);
     flush_mmu_tlb();
+#else
+    set_mmu_ttb(cpu_ttb);
+    set_mmu_ttb_alt(cpu_ttb);
+    set_mmu_ttbcr(2);
+    flush_mmu_tlb();
+#endif
 
     /*
      * Set settings for pmap. 

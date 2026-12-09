@@ -57,7 +57,19 @@ void commpage_update_active_cpus(void)
 #if BOARD_CONFIG_ARMPBA8 || BOARD_CONFIG_QSD8250_LEO || BOARD_CONFIG_S5L8740_N31
     /* Original iOS7 libdispatch sizes its heap from LOGICAL_CPUS at +0x36.
      * This reference machine runs exactly one present/active physical CPU. */
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    /* SMP (cpus=N): processor_up() calls this per core.  kUP must go away once a second
+     * core runs: with it set, libsystem atomics/spinlocks skip their barriers. */
+    {
+        uint32_t caps = *(uint32_t*)_COMM_PAGE_CPU_CAPABILITIES & ~(kUP | 0x00FF0000u);
+        if (processor_avail_count <= 1)
+            caps |= kUP;
+        caps |= (processor_avail_count & 0xFFu) << 16;      /* kNumCPUs */
+        *(uint32_t*)_COMM_PAGE_CPU_CAPABILITIES = caps;
+    }
+#else
     assert(processor_avail_count == 1);
+#endif
     *(uint8_t*)_COMM_PAGE_NCPUS = (uint8_t)processor_avail_count;
     *(uint8_t*)(_COMM_PAGE_BASE_ADDRESS + 0x34) = (uint8_t)processor_avail_count;
     *(uint8_t*)(_COMM_PAGE_BASE_ADDRESS + 0x35) = (uint8_t)processor_avail_count;
@@ -96,6 +108,9 @@ void commpage_populate(void)
 #endif
     *(uint16_t*)_COMM_PAGE_MYSTERY_VALUE = 3;                /* It's a mystery! */
     *(uint32_t*)_COMM_PAGE_CPU_CAPABILITIES = kUP;           /* No capabilities, UP system. */
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    *(uint32_t*)_COMM_PAGE_CPU_CAPABILITIES |= 1u << 16;     /* kNumCPUs = 1 until secondaries are up */
+#endif
     *(uint64_t*)_COMM_PAGE_MEMORY_SIZE = ram_size;           /* Set our ram size */
 
     /* Update CPU count */

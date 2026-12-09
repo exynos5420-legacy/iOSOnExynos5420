@@ -13,6 +13,7 @@
 #include <IOKit/IODataQueueShared.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
+#include <IOKit/IOInterruptEventSource.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
@@ -35,6 +36,14 @@ static volatile struct N31InjTouch gN31InjRing[32];
 static volatile uint32_t gN31InjHead = 0, gN31InjTail = 0;
 #if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 volatile uint32_t exy_hid_dbg[16] __attribute__((aligned(64)));
+/* Event-driven HID (no timer): producers (touch EINT thread, key EINT ring) kick the HID work loop.
+ * IOInterruptEventSource::interruptOccurred is safe from any context. */
+static IOInterruptEventSource *gExyHidSrc;
+extern "C" void exy_hid_kick(void)
+{
+    IOInterruptEventSource *s = gExyHidSrc;
+    if (s) s->interruptOccurred(0, 0, 0);
+}
 #endif
 void n31_touch_inject(uint16_t x, uint16_t y, uint32_t down)
 {
@@ -45,6 +54,9 @@ void n31_touch_inject(uint16_t x, uint16_t y, uint32_t down)
     gN31InjRing[gN31InjTail].down = down ? 1u : 0u;
     __asm__ volatile("dsb sy" ::: "memory");
     gN31InjTail = next;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    exy_hid_kick();
+#endif
 }
 #endif
 }
@@ -208,6 +220,10 @@ class IOHIDEventService : public IOService {
  static int delayMicroseconds(void *,uint32_t);
  static void tick(OSObject *,IOTimerEventSource *);
  void poll(void);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+ IOInterruptEventSource *evsrc;
+ static void kicked(OSObject *, IOInterruptEventSource *, int);
+#endif
  bool publishProperties(void);
  void commitPacket(void);
  void closeReader(void);
@@ -255,6 +271,9 @@ bool IOHIDEventService::init(OSDictionary *dictionary)
  if(!IOService::init(dictionary))return false;
  bzero(device,sizeof(device));bzero(mapping,sizeof(mapping));bzero(registers,sizeof(registers));
  queueMemory=0;lock=0;loop=0;timer=0;queue=0;consumer=0;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+ evsrc=NULL;
+#endif
  bzero(&state,sizeof(state));bzero(&pendingPacket,sizeof(pendingPacket));bzero(&lastPacket,sizeof(lastPacket));
  opened=pending=previousDown=lastValid=false;
  packetLogs=eventLogs=queueErrors=transferLogs=readerProgress=readerLogs=observedHead=0;
@@ -460,7 +479,16 @@ bool IOHIDEventService::start(IOService *provider)
   (void)thread_policy_set(loop->getThread(), THREAD_TIME_CONSTRAINT_POLICY,
                           (thread_policy_t)&trt, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
  }
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+ /* chagallte: no periodic poll. The work loop runs poll() when a producer kicks it (exy_hid_kick);
+  * the timer is only a one-shot retry while the client's queue is full. */
+ evsrc = IOInterruptEventSource::interruptEventSource(this, kicked);
+ if (!evsrc || loop->addEventSource(evsrc) != kIOReturnSuccess) return false;
+ gExyHidSrc = evsrc;
+ exy_hid_kick();                 /* drain anything queued before start */
+#else
  if(timer->setTimeoutMS(8)!=kIOReturnSuccess)return false;
+#endif
 #else
  if(timer->setTimeoutMS(10)!=kIOReturnSuccess)return false;
 #endif
@@ -473,6 +501,9 @@ bool IOHIDEventService::start(IOService *provider)
 }
 void IOHIDEventService::free(void)
 {
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+ if(evsrc){ if(gExyHidSrc==evsrc)gExyHidSrc=NULL; if(loop)loop->removeEventSource(evsrc); evsrc->release(); }
+#endif
  if(timer)timer->cancelTimeout();if(loop && timer)loop->removeEventSource(timer);
  if(timer)timer->release();if(loop)loop->release();
  if(queueMemory)queueMemory->release();if(queue)queue->release();
@@ -493,6 +524,12 @@ void IOHIDEventService::tick(OSObject *owner,IOTimerEventSource *source)
 {
  IOHIDEventService *service=OSDynamicCast(IOHIDEventService,owner);
  if(service)service->poll();
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+ if (service && !service->accelMode) {
+  if (service->pending) source->setTimeoutMS(8);   /* client queue was full: retry */
+  return;
+ }
+#endif
 #if defined(BOARD_CONFIG_S5L8740_N31)
  int disp_on = n31_display_is_on();
  UInt32 nextMs;
@@ -518,6 +555,15 @@ void IOHIDEventService::tick(OSObject *owner,IOTimerEventSource *source)
 #endif
  static unsigned logs;if(result!=kIOReturnSuccess && logs<1U){++logs;IOLog("IOS7LEO TOUCH rearm-error=%x; no further polling claimed\n",result);}
 }
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+void IOHIDEventService::kicked(OSObject *owner, IOInterruptEventSource *, int)
+{
+ IOHIDEventService *service = OSDynamicCast(IOHIDEventService, owner);
+ if (!service) return;
+ service->poll();
+ if (service->pending && service->timer) service->timer->setTimeoutMS(8);
+}
+#endif
 void IOHIDEventService::commitPacket(void)
 {
  bool down=(pendingPacket.finger.options&0x20000U)!=0;
@@ -708,6 +754,10 @@ void IOHIDEventService::poll(void)
   IOLockUnlock(lock);
   return;
  }
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+ IOLockUnlock(lock);
+ return;
+#endif
  for(unsigned drain=0;drain<4U;drain++){
   LeoTouchReport report;int result=leo_touch_transport_poll(&state,&report);
   if(result>0){

@@ -33,9 +33,27 @@
 
 #define GIC_SPURIOUS            1023u
 #define GIC_SPI_BASE            32u      /* IOKit numbers lines from the first SPI */
+#define EXY_IPI_SGI             0u       /* SMP: cause_ast_check / machine_signal_idle */
+
+void exynos5420_gic_cpu_init(void);
+void exynos5420_gic_set_target(unsigned int id, uint32_t cpumask);
+void exynos5420_gic_send_sgi(unsigned int cpu, unsigned int sgi);
+void exynos5420_smp_ipi(void);
 
 void        exynos5420_gic_init(void);                  /* gPESocDispatch.interrupt_init */
 void        exynos5420_gic_enable(unsigned int id);     /* raw GIC ID */
+typedef void (*exy_irq_handler_t)(unsigned int id, void *arg);
+/* claim a GIC line (raw ID >= 32) for a pexpert driver; routed to cpumask (0 = core 0) and enabled */
+int         exynos5420_irq_register(unsigned int id, exy_irq_handler_t fn, void *arg, uint32_t cpumask);
+
+/* audio (pe_exynos5420_audio.c) */
+typedef void (*exy_audio_period_fn)(void *arg);
+int         exy_audio_init(void);
+int         exy_audio_start(uint32_t phys, uint32_t bytes, uint32_t period_bytes, uint32_t vol,
+                            exy_audio_period_fn cb, void *arg);
+void        exy_audio_stop(void);
+uint32_t    exy_audio_position(void);
+void        exy_audio_volume(uint32_t vol, int mute);
 void        exynos5420_gic_disable(unsigned int id);
 unsigned    exynos5420_gic_ack(void);                   /* IAR, GIC_SPURIOUS if none */
 void        exynos5420_gic_eoi(unsigned int iar);

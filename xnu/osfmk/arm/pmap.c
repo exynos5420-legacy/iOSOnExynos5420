@@ -504,8 +504,16 @@ char *pv_hash_lock_table;
  * Locking protocols
  */
 
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* SMP: the PV root/hash locks must be real.  Different pmaps (shared libraries, COW)
+ * map the same physical page under different PMAP_LOCKs and would otherwise corrupt
+ * that page's PV list concurrently. */
+#define bit_lock(pai, l)    lck_spin_lock((lck_spin_t *)((uint32_t *)(void *)(l) + (pai)))
+#define bit_unlock(pai, l)  lck_spin_unlock((lck_spin_t *)((uint32_t *)(void *)(l) + (pai)))
+#else
 #define bit_lock(pai, l)    //lck_spin_lock((uint32_t*)(l) + pai);
 #define bit_unlock(pai, l)  //lck_spin_unlock((uint32_t*)(l) + pai);
+#endif
 
 #define lock_pvh_pai(pai)       bit_lock(pai - atop(gPhysBase), (void *)pv_lock_table)
 #define unlock_pvh_pai(pai)     bit_unlock(pai - atop(gPhysBase), (void *)pv_lock_table)
@@ -647,6 +655,13 @@ typedef enum {
 #define ARM_L2_C_BIT            0x00000004
 #define ARM_L2_B_BIT            0x00000008
 #define ARM_L2_4KB_TEX(x)       ((x & 0x7) << 6)  /* Type Extension */
+/* SMP: normal memory must be (inner) shareable so ldrex/strex use the global monitor and
+ * the A15 cluster keeps it coherent.  S is ignored for device/strongly-ordered types. */
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+#define EXY_L2_SHARED           0x00000400
+#else
+#define EXY_L2_SHARED           0
+#endif
 
 #define ARM_CACHEBIT_NONE_NO_BUFFERED         0
 #define ARM_CACHEBIT_WB_WA_BUFFERED           1
@@ -1137,7 +1152,11 @@ void phys_attribute_clear(ppnum_t pn, int bits)
     assert(pn != vm_page_fictitious_addr);
 
     pv_h = pai_to_pvh(pn);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    __sync_fetch_and_and(&pv_h->flags, ~(unsigned int)bits);
+#else
     pv_h->flags &= ~bits;
+#endif
 
     return;
 }
@@ -1164,7 +1183,11 @@ void phys_attribute_set(ppnum_t pn, int bits)
     assert(pn != vm_page_fictitious_addr);
 
     pv_h = pai_to_pvh(pn);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    __sync_fetch_and_or(&pv_h->flags, (unsigned int)bits);
+#else
     pv_h->flags |= bits;
+#endif
 
     return;
 }
@@ -1208,9 +1231,9 @@ unsigned int pmap_get_cache_attributes(ppnum_t pn) {
     /* If the pmap subsystem isn't up, just assume writethrough (WB-WA on N31). */
     if(!pmap_initialized)
 #if defined(BOARD_CONFIG_S5L8740_N31)
-        return (ARM_CACHEBIT_WB_WA_BUFFERED << 2) | (ARM_L2_4KB_TEX(ARM_L2_TEX_100 | ARM_CACHEBIT_WB_WA_BUFFERED));
+        return (ARM_CACHEBIT_WB_WA_BUFFERED << 2) | (ARM_L2_4KB_TEX(ARM_L2_TEX_100 | ARM_CACHEBIT_WB_WA_BUFFERED)) | EXY_L2_SHARED;
 #else
-        return (ARM_CACHEBIT_WT_NWA_BUFFERED << 2) | (ARM_L2_4KB_TEX(ARM_L2_TEX_100 | ARM_CACHEBIT_WT_NWA_BUFFERED));
+        return (ARM_CACHEBIT_WT_NWA_BUFFERED << 2) | (ARM_L2_4KB_TEX(ARM_L2_TEX_100 | ARM_CACHEBIT_WT_NWA_BUFFERED)) | EXY_L2_SHARED;
 #endif
 
     /* If it's out of memory, assume it's not cacheable at all. */
@@ -1230,10 +1253,10 @@ unsigned int pmap_get_cache_attributes(ppnum_t pn) {
     else
 #if defined(BOARD_CONFIG_S5L8740_N31)
         /* Outer & Inner Write-Back, Write-Allocate on Cortex-A5 (S5L8740). */
-        template |= (ARM_CACHEBIT_WB_WA_BUFFERED << 2) | (ARM_L2_4KB_TEX(ARM_L2_TEX_100 | ARM_CACHEBIT_WB_WA_BUFFERED));
+        template |= (ARM_CACHEBIT_WB_WA_BUFFERED << 2) | (ARM_L2_4KB_TEX(ARM_L2_TEX_100 | ARM_CACHEBIT_WB_WA_BUFFERED)) | EXY_L2_SHARED;
 #else
         /* Assume writethrough, no write allocate for now. */
-        template |= (ARM_CACHEBIT_WT_NWA_BUFFERED << 2) | (ARM_L2_4KB_TEX(ARM_L2_TEX_100 | ARM_CACHEBIT_WT_NWA_BUFFERED));
+        template |= (ARM_CACHEBIT_WT_NWA_BUFFERED << 2) | (ARM_L2_4KB_TEX(ARM_L2_TEX_100 | ARM_CACHEBIT_WT_NWA_BUFFERED)) | EXY_L2_SHARED;
 #endif
 
     return template;
@@ -1295,13 +1318,36 @@ pmap_flush_tlbs(pmap_t  pmap, vm_map_offset_t startv, vm_map_offset_t endv)
     boolean_t   flush_self = FALSE;
     boolean_t   pmap_is_shared = (pmap->pm_shared || (pmap == kernel_pmap));
 
+#if !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
     assert((processor_avail_count < 2) ||
            (ml_get_interrupts_enabled() && get_preemption_level() != 0));
+#endif
 
     if (pmap_asid_ncpus) {
         pmap_asid_invalidate_all_cpus(pmap);
         __asm__ volatile("":::"memory");
     }
+
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    /*
+     * SMP: ASIDs are per core (the same pmap can have a different ASID on each core), so
+     * shoot down by MVA for ALL ASIDs, inner shareable (broadcast to every A15 core):
+     * TLBIMVAAIS per page for short ranges, TLBIALLIS otherwise.  No IPI needed.
+     */
+    if (real_ncpus > 1) {
+        __asm__ volatile("dsb ish" ::: "memory");
+        if (endv > startv && (endv - startv) <= (16U * PAGE_SIZE)) {
+            for (vm_map_offset_t v = startv & ~(vm_map_offset_t)(PAGE_SIZE - 1); v < endv; v += PAGE_SIZE)
+                __asm__ volatile("mcr p15, 0, %0, c8, c3, 3" :: "r"((uint32_t)v & ~0xFFFU) : "memory");
+        } else {
+            __asm__ volatile("mcr p15, 0, %0, c8, c3, 0" :: "r"(0) : "memory");
+        }
+        __asm__ volatile("mcr p15, 0, %0, c7, c1, 6\n\tdsb ish\n\tisb" :: "r"(0) : "memory");  /* BPIALLIS */
+        if (pmap_asid_ncpus)
+            pmap_asid_validate_cpu(pmap, my_cpu);
+        return;
+    }
+#endif
 
     for (cpu = 0, cpu_bit = 1; cpu < real_ncpus; cpu++, cpu_bit <<= 1) {
         if (!cpu_datap(cpu)->cpu_running)
@@ -1452,12 +1498,12 @@ void pmap_set_cache_attributes(ppnum_t pn, unsigned int cacheattr)
          * Writethrough.
          */
         if(cacheattr == VM_WIMG_WTHRU)
-            template |= (ARM_CACHEBIT_WT_NWA_BUFFERED << 2) | (ARM_L2_4KB_TEX(ARM_L2_TEX_100 | ARM_CACHEBIT_WT_NWA_BUFFERED));
+            template |= (ARM_CACHEBIT_WT_NWA_BUFFERED << 2) | (ARM_L2_4KB_TEX(ARM_L2_TEX_100 | ARM_CACHEBIT_WT_NWA_BUFFERED)) | EXY_L2_SHARED;
         /*
          * Writecombine/copyback = writeback.
          */
         else if(cacheattr == VM_WIMG_WCOMB || cacheattr == VM_WIMG_COPYBACK)
-            template |= (ARM_CACHEBIT_WB_WA_BUFFERED << 2) | (ARM_L2_4KB_TEX(ARM_L2_TEX_100 | ARM_CACHEBIT_WB_WA_BUFFERED));
+            template |= (ARM_CACHEBIT_WB_WA_BUFFERED << 2) | (ARM_L2_4KB_TEX(ARM_L2_TEX_100 | ARM_CACHEBIT_WB_WA_BUFFERED)) | EXY_L2_SHARED;
     }
 
     /*
@@ -1637,7 +1683,11 @@ static void leo_physical_wire_refresh(ppnum_t pn)
         if(p->pmap&&p->mapping_wired)any=TRUE;
         p=(pv_rooted_entry_t)queue_next(&p->qlink);
     }while(p&&p!=root);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    if(any)__sync_fetch_and_or(&root->flags,(unsigned int)PMAP_OSPTE_TYPE_WIRED);else __sync_fetch_and_and(&root->flags,~(unsigned int)PMAP_OSPTE_TYPE_WIRED);
+#else
     if(any)root->flags|=PMAP_OSPTE_TYPE_WIRED;else root->flags&=~PMAP_OSPTE_TYPE_WIRED;
+#endif
 }
 static void leo_mapping_wire(pv_rooted_entry_t p,boolean_t wired)
 {
@@ -1785,11 +1835,20 @@ static inline void n31_sync_exec_page(ppnum_t pn)
         __asm__ volatile("mcr p15, 0, %0, c7, c11, 1" :: "r"(p) : "memory"); /* DCCMVAU */
         p += 32u;
     }
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    /* SMP: the page may execute on any core */
+    __asm__ volatile("dsb sy\n"
+                     "mcr p15, 0, %0, c7, c1, 0\n"  /* ICIALLUIS */
+                     "mcr p15, 0, %0, c7, c1, 6\n"  /* BPIALLIS */
+                     "dsb sy\n"
+                     "isb sy\n" :: "r"(zero) : "memory");
+#else
     __asm__ volatile("dsb sy\n"
                      "mcr p15, 0, %0, c7, c5, 0\n"  /* ICIALLU */
                      "mcr p15, 0, %0, c7, c5, 6\n"  /* BPIALL */
                      "dsb sy\n"
                      "isb sy\n" :: "r"(zero) : "memory");
+#endif
 }
 #else
 static inline void n31_clean_pt_range(const void *va __unused, size_t len __unused) {}
@@ -2640,7 +2699,12 @@ void pmap_switch(pmap_t new_pmap)
     /*
      * Switch it if needed.
      */
-    if (current_cpu_datap()->user_pmap == new_pmap) {
+    if (current_cpu_datap()->user_pmap == new_pmap
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+        /* only if TTBR0 really holds this pmap's L1 (a reused pmap_t has a new L1) */
+        && (armreg_ttbr_read() & ~0x7Fu) == (new_pmap->pm_l1_phys & ~0x7Fu)
+#endif
+        ) {
         goto switch_return;
     } else {
         if (pmap_asid_ncpus) {
@@ -2652,7 +2716,13 @@ void pmap_switch(pmap_t new_pmap)
          * switch to reserved ASID 0 -> update TTBR0 -> set target ASID. */
         arm_set_context_id(0);
         arm_context_switch(new_pmap->pm_l1_phys);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+        /* pm_asid is shared between cores and rewritten by every activation: use ours */
+        arm_set_context_id(pmap_asid_ncpus ? (current_cpu_datap()->cpu_active_asid & 0xFF)
+                                           : (new_pmap->pm_asid & 0xFF));
+#else
         arm_set_context_id(new_pmap->pm_asid & 0xFF);
+#endif
 #else
         arm_set_context_id(new_pmap->pm_asid & 0xFF);
         arm_context_switch(new_pmap->pm_l1_phys);
@@ -4378,6 +4448,20 @@ void pmap_destroy(pmap_t pmap)
             arm_set_context_id(0);
             arm_context_switch(kernel_pmap->pm_l1_phys);
         }
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+        /* SMP: the task may have last run on another core, which still has this pmap as
+         * its user_pmap.  If the pmap_t is reused (LIFO zone) that core would skip the
+         * TTBR0 reload and walk the freed L1 forever (endless translation faults). */
+        {
+            unsigned int c;
+            for (c = 0; c < real_ncpus; c++) {
+                cpu_data_t *cd = cpu_data_ptr[c];
+                if (cd && cd->user_pmap == pmap)
+                    cd->user_pmap = PMAP_NULL;
+            }
+            __asm__ volatile("dmb ish" ::: "memory");
+        }
+#endif
         SPLX(spl);
     }
 #endif

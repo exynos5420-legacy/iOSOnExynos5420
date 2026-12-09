@@ -89,6 +89,9 @@
 #include <kern/sched_prim.h>
 #include <kern/zalloc.h>
 #include <kern/assert.h>
+#include <kern/cpu_number.h>
+extern uint64_t thread_tid(thread_t);
+void exy_kring_rec(int kind, struct proc *p, uint64_t ident, int16_t filt, uint16_t flags, uint64_t udata);
 
 #include <libkern/libkern.h>
 #include "net/net_str_id.h"
@@ -657,28 +660,6 @@ filt_vm(struct knote *kn, long hint)
  *	Timer filter lock is held.
  *
  */
-#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
-/* chagallte debug: log timer registrations / delivered kevents of the process named by boot-arg exy_kev */
-static int
-exy_kev_match(void)
-{
-	static char nm[20];
-	static int init;
-	static uint64_t t0;
-	proc_t cp = current_proc();
-	if (!init) {
-		uint32_t ts = 0;
-		init = 1;
-		if (!PE_parse_boot_argn("exy_kev", nm, sizeof(nm)))
-			nm[0] = 0;
-		(void)PE_parse_boot_argn("exy_kev_t", &ts, sizeof(ts));
-		nanoseconds_to_absolutetime((uint64_t)ts * NSEC_PER_SEC, &t0);
-	}
-	return nm[0] && cp && mach_absolute_time() >= t0 && strcmp(cp->p_comm, nm) == 0;
-}
-int exy_kev_match_ext(void);
-int exy_kev_match_ext(void) { return exy_kev_match(); }
-#endif
 
 static int
 filt_timervalidate(struct knote *kn)
@@ -714,19 +695,6 @@ filt_timervalidate(struct knote *kn)
 		nanoseconds_to_absolutetime((uint64_t)kn->kn_sdata * multiplier, &raw);
 	}
 
-#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
-	{
-		static uint32_t tlog;
-		if (tlog < 60 && exy_kev_match()) {
-			clock_sec_t cs; clock_nsec_t cn;
-			clock_get_calendar_nanotime(&cs, &cn);
-			tlog++;
-			printf("EXY timer id=%llx fl=%x ffl=%x sdata=%llx raw=%llx abs=%llx cal=%lu.%09u\n",
-			       kn->kn_kevent.ident, kn->kn_flags, kn->kn_sfflags, (unsigned long long)kn->kn_sdata, raw,
-			       mach_absolute_time(), (unsigned long)cs, cn);
-		}
-	}
-#endif
 	kn->kn_ext[0] = 0;
 	kn->kn_sdata = 0;
 
@@ -1584,7 +1552,16 @@ n31_wq_kq_apply_changes(struct proc *p, user_addr_t changelist, int nchanges)
 		if (error)
 			break;
 		kev.flags &= ~EV_SYSFLAGS;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+		exy_kring_rec(4, p, kev.ident, kev.filter, kev.flags, kev.udata);
+#endif
 		(void)kevent_register(kq, &kev, p);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+		if (kev.flags & EV_DELETE) {
+			extern void n31_wq_infl_wait(struct proc *, uint64_t, int16_t);
+			n31_wq_infl_wait(p, kev.ident, kev.filter);
+		}
+#endif
 		nchanges--;
 	}
 	return error;
@@ -1604,16 +1581,6 @@ n31_wq_kevent_callback(__unused struct kqueue *kq, struct kevent64_s *kevp, void
 	int32_t qos = ut ? ut->uu_kevent.ss_kevent.qos_cur_qos : 0;
 	int error;
 
-#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
-	{
-		static uint32_t evlog;
-		if (evlog < 300 && exy_kev_match()) {
-			evlog++;
-			printf("EXY kev id=%llx filt=%d fl=%x ffl=%x data=%llx ext=%llx,%llx\n", kevp->ident,
-			       kevp->filter, kevp->flags, kevp->fflags, kevp->data, kevp->ext[0], kevp->ext[1]);
-		}
-	}
-#endif
 	error = kevent_copyout(kevp, &ctx->uev, current_proc(), 2);
 	if (error == 0) {
 		ctx->count++;
@@ -1623,6 +1590,177 @@ n31_wq_kevent_callback(__unused struct kqueue *kq, struct kevent64_s *kevp, void
 	}
 	return error;
 }
+
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* SMP debug: lock-free ring of recent wq kevent deliveries/changes, dumped on a user fault */
+struct exy_kring_e { uint32_t seq; uint16_t pid; uint8_t kind, cpu; int16_t filt; uint16_t flags;
+		     uint32_t tid; uint64_t ident, udata; };
+#define EXY_KRING 8192
+static struct exy_kring_e exy_kring[EXY_KRING];
+static volatile uint32_t exy_kring_pos;
+void
+exy_kring_rec(int kind, struct proc *p, uint64_t ident, int16_t filt, uint16_t flags, uint64_t udata)
+{
+	uint32_t i = __sync_fetch_and_add(&exy_kring_pos, 1u);
+	struct exy_kring_e *e = &exy_kring[i % EXY_KRING];
+	e->seq = i; e->pid = (uint16_t)p->p_pid; e->kind = (uint8_t)kind; e->cpu = (uint8_t)cpu_number();
+	e->filt = filt; e->flags = flags; e->tid = (uint32_t)thread_tid(current_thread());
+	e->ident = ident; e->udata = udata;
+}
+void
+exy_kring_dump(int pid)
+{
+	static const char *kn[] = { "DELIV", "CHG", "STALE", "INFLW", "KRET" };
+	static int dumps;
+	uint32_t end = exy_kring_pos, i, n = 0;
+	if (dumps++ >= 4)
+		return;
+	printf("EXY kring dump pid=%d pos=%u\n", pid, end);
+	for (i = (end > EXY_KRING ? end - EXY_KRING : 0); i < end; i++) {
+		struct exy_kring_e *e = &exy_kring[i % EXY_KRING];
+		if (e->pid != pid || e->seq != i)
+			continue;
+		if (++n > 60)
+			break;
+		printf("EXY kr %u %s cpu%u tid=%u id=%llx f=%d fl=%x ud=%llx\n", e->seq,
+		       e->kind < 5 ? kn[e->kind] : "?", e->cpu, e->tid, e->ident, e->filt, e->flags, e->udata);
+	}
+}
+
+/* thread dumps: kevent history + live knote state of one ident in a process's workqueue kq */
+static int exy_knote_pend_pid;
+static uint64_t exy_knote_pend_ident;
+void exy_kring_dump_ident(int pid, uint64_t ident);
+void
+exy_kring_dump_ident(int pid, uint64_t ident)
+{
+	static const char *kn[] = { "DELIV", "CHG", "STALE", "INFLW", "KRET" };
+	static uint64_t last_ident;
+	uint32_t end = exy_kring_pos, i, n = 0;
+	proc_t p;
+	if (ident == last_ident)
+		return;			/* once per stuck port per dump burst */
+	last_ident = ident;
+	for (i = (end > EXY_KRING ? end - EXY_KRING : 0); i < end; i++) {
+		struct exy_kring_e *e = &exy_kring[i % EXY_KRING];
+		if (e->pid != pid || e->seq != i || e->ident != ident)
+			continue;
+		if (++n > 40)
+			break;
+		printf("EXY kri %u %s cpu%u tid=%u id=%llx f=%d fl=%x ud=%llx\n", e->seq,
+		       e->kind < 5 ? kn[e->kind] : "?", e->cpu, e->tid, e->ident, e->filt, e->flags, e->udata);
+	}
+	exy_knote_pend_pid = pid;
+	exy_knote_pend_ident = ident;
+}
+
+/* called by the dump after proc_list_unlock (proc_find takes that lock) */
+void exy_knote_dump_pending(void);
+void
+exy_knote_dump_pending(void)
+{
+	int pid = exy_knote_pend_pid;
+	uint64_t ident = exy_knote_pend_ident;
+	proc_t p;
+	exy_knote_pend_pid = 0;
+	if (pid <= 0)
+		return;
+	p = proc_find(pid);
+	if (p == PROC_NULL)
+		return;
+	{
+		struct kqueue *kq = n31_proc_get_wq_kq(p, 0);
+		struct filedesc *fdp = p->p_fd;
+		struct knote *k;
+		int found = 0;
+		proc_fdlock(p);
+		if (fdp->fd_knhashmask != 0)
+			SLIST_FOREACH(k, &fdp->fd_knhash[KN_HASH((u_long)ident, fdp->fd_knhashmask)], kn_link)
+				if (k->kn_id == ident) {
+					found++;
+					printf("EXY knote pid=%d id=%llx f=%d wqkq=%d status=0x%x flags=0x%x inuse=%d ud=%llx\n",
+					       pid, ident, k->kn_filter, k->kn_kq == kq, k->kn_status, k->kn_flags,
+					       k->kn_inuse, k->kn_udata);
+				}
+		proc_fdunlock(p);
+		if (!found)
+			printf("EXY knote pid=%d id=%llx: none\n", pid, ident);
+	}
+	proc_rele(p);
+}
+
+/* SMP: is the event already copied out at uev still backed by a live knote (same ident, filter,
+ * udata)?  Another thread may have EV_DELETEd it (and libdispatch freed its unote) between our
+ * scan and the moment we got the delivery token. */
+int
+n31_wq_kq_event_live(struct proc *p, user_addr_t uev)
+{
+	struct kqueue *kq = n31_proc_get_wq_kq(p, 0);
+	struct filedesc *fdp = p->p_fd;
+	struct n31_kevent_qos_s q;
+	struct knote *kn = NULL;
+	struct filterops *fops;
+	int live = 0;
+
+	if (kq == NULL || copyin(uev, (caddr_t)&q, sizeof(q)) != 0)
+		return 1;	/* cannot tell: deliver as before */
+	if (q.filter >= 0 || q.filter + EVFILT_SYSCOUNT < 0)
+		return 1;
+	/* one-shot / EOF knotes are dropped by the kernel itself on delivery: not stale */
+	if (q.flags & (EV_ONESHOT | EV_EOF))
+		return 1;
+	fops = sysfilt_ops[~q.filter];
+	proc_fdlock(p);
+	if (fops->f_isfd) {
+		if (q.ident < (u_int)fdp->fd_knlistsize)
+			SLIST_FOREACH(kn, &fdp->fd_knlist[q.ident], kn_link)
+				if (kq == kn->kn_kq && q.filter == kn->kn_filter && q.udata == kn->kn_udata)
+					break;
+	} else if (fdp->fd_knhashmask != 0) {
+		SLIST_FOREACH(kn, &fdp->fd_knhash[KN_HASH((u_long)q.ident, fdp->fd_knhashmask)], kn_link)
+			if (q.ident == kn->kn_id && kq == kn->kn_kq && q.filter == kn->kn_filter &&
+			    q.udata == kn->kn_udata)
+				break;
+	}
+	if (kn != NULL && (kn->kn_status & KN_DROPPING) == 0)
+		live = 1;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	else if (!fops->f_isfd && fdp->fd_knhashmask != 0) {
+		/*
+		 * Not the knote that fired (udata changed or delete + re-add): the event is dropped, but a knote for
+		 * the same ident/filter may still exist.  EV_DISPATCH disabled it on this delivery and userspace
+		 * never saw the event to re-enable it, so re-arm it here; otherwise e.g. a launchd Mach port
+		 * source dies, its queue fills and every sender blocks (seen on cpus=3: SpringBoard hung).
+		 */
+		struct knote *kn2;
+		SLIST_FOREACH(kn2, &fdp->fd_knhash[KN_HASH((u_long)q.ident, fdp->fd_knhashmask)], kn_link)
+			if (q.ident == kn2->kn_id && kq == kn2->kn_kq && q.filter == kn2->kn_filter &&
+			    (kn2->kn_status & KN_DROPPING) == 0 && (kn2->kn_flags & EV_DISPATCH) != 0) {
+				kqlock(kq);
+				if (kn2->kn_status & KN_DISABLED) {
+					kn2->kn_status &= ~KN_DISABLED;
+					if (kn2->kn_status & KN_ACTIVE)
+						knote_enqueue(kn2);
+					else if (kn2->kn_status & KN_STAYQUEUED)
+						kqueue_wakeup(kq, 0);
+					printf("EXY kev stale re-arm %s(%d) id=%llx filt=%d\n", p->p_comm, p->p_pid, q.ident, q.filter);
+				}
+				kqunlock(kq);
+				break;
+			}
+	}
+#endif
+	proc_fdunlock(p);
+	if (!live) {
+		exy_kring_rec(2, p, q.ident, q.filter, q.flags, q.udata);
+		static uint32_t stale_logs;
+		if (stale_logs++ < 20)
+			printf("EXY kev stale drop %s(%d) id=%llx filt=%d udata=%llx\n", p->p_comm, p->p_pid,
+			       q.ident, q.filter, q.udata);
+	}
+	return live;
+}
+#endif
 
 int
 n31_wq_kq_wait_one(struct proc *p, user_addr_t uev, user_addr_t data_out,
@@ -1651,7 +1789,25 @@ n31_wq_kq_wait_one(struct proc *p, user_addr_t uev, user_addr_t data_out,
 	ut->uu_kevent.ss_kevent.qos_data_avail = data_avail;
 	ut->uu_kevent.ss_kevent.qos_flags = 0;
 
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	extern void n31_wq_infl_set(struct proc *, uint64_t, int16_t);
+	extern void n31_wq_infl_clear(struct proc *);
+	n31_wq_infl_clear(p);
+#endif
 	error = kqueue_scan(kq, n31_wq_kevent_callback, NULL, &ctx, &tv, p);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	if (ctx.count > 0) {
+		struct n31_kevent_qos_s q;
+		if (copyin(uev, (caddr_t)&q, sizeof(q)) == 0) {
+			n31_wq_infl_set(p, q.ident, q.filter);
+			exy_kring_rec(0, p, q.ident, q.filter, q.flags, q.udata);
+			if (!n31_wq_kq_event_live(p, uev)) {
+				n31_wq_infl_clear(p);
+				ctx.count = 0;	/* deleted meanwhile: drop, caller scans again */
+			}
+		}
+	}
+#endif
 
 	ut->uu_kevent.ss_kevent.qos_data_out = USER_ADDR_NULL;
 	ut->uu_kevent.ss_kevent.qos_data_avail = 0;
@@ -1702,7 +1858,14 @@ n31_kevent_qos(struct proc *p, int fd, user_addr_t changelist, int nchanges,
 			if (error)
 				break;
 			kev.flags &= ~EV_SYSFLAGS;
+			exy_kring_rec(1, p, kev.ident, kev.filter, kev.flags, kev.udata);
 			error = kevent_register(kq, &kev, p);
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+			if (kev.flags & EV_DELETE) {
+				extern void n31_wq_infl_wait(struct proc *, uint64_t, int16_t);
+				n31_wq_infl_wait(p, kev.ident, kev.filter);
+			}
+#endif
 			if ((error || (kev.flags & EV_RECEIPT)) && nevents > 0 && ueventlist != USER_ADDR_NULL) {
 				kev.flags = EV_ERROR;
 				kev.data = error;

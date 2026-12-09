@@ -109,6 +109,9 @@ void machine_set_current_thread(thread_t thread)
      * Set the current thread.
      */
     CurrentThread = thread;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    thread->machine.cpu_data = current_cpu_datap();     /* threads migrate between cores */
+#endif
 
     arm_set_threadpid_user_readonly((uint32_t *) thread->machine.cthread_self);
     arm_set_threadpid_priv_readwrite((uint32_t *) thread);
@@ -202,6 +205,9 @@ thread_t machine_switch_context(thread_t old, thread_continue_t continuation,
 
     datap->old_thread = old;
     datap->new_thread = new;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    new->machine.cpu_data = datap;      /* the new thread resumes on this core */
+#endif
 
     save_vfp_context(old);
 

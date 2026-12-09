@@ -43,6 +43,9 @@ void        exynos5420_timer_enabled(int enable);   /* gPESocDispatch.timer_enab
 void        exynos5420_mct_ack(void);
 void        exynos5420_mct_tick(void *context);     /* from the GIC handler */
 uint64_t    exynos5420_mct_count(void);
+void        exynos5420_mct_local_start(uint32_t cpu);     /* SMP: L<cpu> periodic tick */
+void        exynos5420_mct_ack_cpu(uint32_t cpu);
+void        exynos5420_mct_tick_secondary(void *context);
 
 extern volatile uint32_t gExyTickCount;
 

@@ -1895,6 +1895,178 @@ exy_dump_task_threads(task_t task, const char *why)
 #endif
 
 #if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* chagallte SMP debug: kernel-side state of every thread of a task (poke exy_dump_all_req via cpu1mon). */
+volatile uint32_t exy_dump_all_req;
+extern int proc_pid(void *);
+extern void *get_bsdtask_info(task_t);
+void exy_dump_task_kthreads(task_t task, const char *name, int pid);
+void
+exy_dump_task_kthreads(task_t task, const char *name, int pid)
+{
+	thread_t th;
+
+	if (task == TASK_NULL)
+		return;
+	task_lock(task);
+	queue_iterate(&task->threads, th, thread_t, task_threads) {
+		printf("EXY KT %s(%d) th=%p tid=%llu st=0x%x ev=%08x wq=%p cont=%p pri=%d last=%d run=%p ksp=%08x klr=%08x\n",
+		       name, pid, th, th->thread_id, th->state, (uint32_t)th->wait_event, th->wait_queue,
+		       th->continuation, th->sched_pri,
+		       th->last_processor ? th->last_processor->cpu_id : -1, th->runq,
+		       th->machine.iss ? ((uint32_t *)th->machine.iss)[13] : 0,     /* saved sp (Switch_context r4-lr at +16) */
+		       th->machine.iss ? ((uint32_t *)th->machine.iss)[14] : 0);    /* saved lr */
+		{
+			extern const char *exy_uthread_wmesg(thread_t);
+			const char *wm = (pid != 0 && (th->state & TH_WAIT)) ? exy_uthread_wmesg(th) : NULL;
+			if (wm)
+				printf("EXY WM tid=%llu wmesg=%s\n", th->thread_id, wm);
+		}
+		{   /* sender blocked on a full port queue: show the queue and who receives it (racy, debug only) */
+			extern int ipc_mqueue_full;
+			if ((th->state & TH_WAIT) && th->wait_event == CAST_EVENT64_T(&ipc_mqueue_full) && th->wait_queue) {
+				ipc_mqueue_t mq = (ipc_mqueue_t)th->wait_queue;
+				ipc_port_t port = (ipc_port_t)((char *)mq - __builtin_offsetof(struct ipc_port, ip_messages));
+				int rpid = -1;
+				if (ip_active(port) && port->ip_receiver_name != MACH_PORT_NULL && port->ip_receiver &&
+				    port->ip_receiver->is_task && get_bsdtask_info(port->ip_receiver->is_task))
+					rpid = proc_pid(get_bsdtask_info(port->ip_receiver->is_task));
+				printf("EXY MQ tid=%llu port=%p msgcount=%u qlimit=%u fullwaiters=%d empty=%d rcv=0x%x rpid=%d\n",
+				       th->thread_id, port, mq->imq_msgcount, mq->imq_qlimit, mq->imq_fullwaiters,
+				       ipc_kmsg_queue_first(&mq->imq_messages) == IKM_NULL, port->ip_receiver_name, rpid);
+				if (rpid > 0) {
+					extern void exy_kring_dump_ident(int, uint64_t);
+					exy_kring_dump_ident(rpid, port->ip_receiver_name);
+				}
+			}
+		}
+		if (pid == 0 && th->machine.iss && th != current_thread() && !(th->state & TH_RUN)) {
+			/* blocked kernel thread: walk the r7 frame chain saved by Switch_context (r4-r11 at [4..11]) */
+			uint32_t sp = ((uint32_t *)th->machine.iss)[13], fp = ((uint32_t *)th->machine.iss)[7];
+			int i;
+			printf("EXY KB tid=%llu:", th->thread_id);
+			for (i = 0; i < 14 && fp >= sp && fp < sp + 0x4000u && !(fp & 3); i++) {
+				uint32_t *f = (uint32_t *)fp;
+				printf(" %08x", f[1]);
+				if (f[0] <= fp)
+					break;
+				fp = f[0];
+			}
+			printf("\n");
+		}
+	}
+	task_unlock(task);
+}
+#endif
+
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/*
+ * chagallte scheduler watchdog (1 Hz from bsd_init's lightning_bolt). Seen 2026-12-09 on cpus=1: a kernel thread
+ * marked runnable (TH_RUN, runq = BootProcessor) that is on no run queue, and a thread whose wait timer never fired.
+ * Both never run again. Until the race is found this finds them, logs what they were doing and puts them back:
+ *  A  TH_RUN, runq set, but not on that run queue           -> clear runq, thread_setrun
+ *  B  TH_RUN, runq NULL, not on any CPU, idle > 2 s         -> thread_setrun
+ *  C  TH_WAIT with the wait timer > 2 s past its deadline   -> clear_wait(THREAD_TIMED_OUT)
+ */
+volatile uint32_t exy_sched_lost[3];
+/* [0] scans [1] threads seen [2] TH_RUN seen [3] stalest TH_RUN tid [4] its ms since run [5] its runq [6] its on-queue [7] its st */
+volatile uint32_t exy_sched_dbg[8];
+static int
+exy_rq_contains(run_queue_t rq, thread_t th)
+{
+	int i;
+	for (i = 0; i < NRQS; i++) {
+		queue_t q = &rq->queues[i];
+		queue_entry_t e;
+		for (e = queue_first(q); !queue_end(q, e); e = queue_next(e))
+			if ((thread_t)e == th)
+				return 1;
+	}
+	return 0;
+}
+static int
+exy_q_contains(queue_t q, thread_t th)
+{
+	queue_entry_t e;
+	for (e = queue_first(q); !queue_end(q, e); e = queue_next(e))
+		if ((thread_t)e == th)
+			return 1;
+	return 0;
+}
+static int
+exy_thread_on_cpu(thread_t th)
+{
+	processor_t p;
+	for (p = processor_list; p != PROCESSOR_NULL; p = p->processor_list)
+		if (p->active_thread == th || p->next_thread == th)
+			return 1;
+	return 0;
+}
+void exy_sched_rescue(void);
+void
+exy_sched_rescue(void)
+{
+	thread_t th, self = current_thread();
+	uint64_t now = mach_absolute_time(), two_s = 2ULL * 24000000ULL;
+	static unsigned logs;
+
+	uint32_t stalest = 0;
+	exy_sched_dbg[0]++;
+	exy_sched_dbg[1] = exy_sched_dbg[2] = 0;
+	lck_mtx_lock(&tasks_threads_lock);
+	queue_iterate(&threads, th, thread_t, threads) {
+		spl_t s;
+		int kind = -1;
+		exy_sched_dbg[1]++;
+		if (th == self)
+			continue;
+		s = splsched();
+		thread_lock(th);
+		if ((th->state & (TH_RUN | TH_WAIT | TH_IDLE | TH_TERMINATE)) == TH_RUN) {
+			processor_t rp = th->runq;
+			if (rp != PROCESSOR_NULL) {
+				processor_set_t ps = rp->processor_set;
+				int on;
+				simple_lock(&ps->sched_lock);
+				on = (th->runq != rp) || exy_rq_contains(&rp->runq, th) ||
+				     exy_q_contains(&rt_runq.queue, th);
+				simple_unlock(&ps->sched_lock);
+				exy_sched_dbg[2]++;
+				if (th->last_run_time && (uint32_t)((now - th->last_run_time) / 24000ULL) >= stalest) {
+					stalest = (uint32_t)((now - th->last_run_time) / 24000ULL);
+					exy_sched_dbg[3] = (uint32_t)th->thread_id; exy_sched_dbg[4] = stalest;
+					exy_sched_dbg[5] = (uint32_t)rp; exy_sched_dbg[6] = on; exy_sched_dbg[7] = th->state;
+				}
+				if (!on)
+					kind = 0;
+			} else if (!exy_thread_on_cpu(th) && th->last_run_time && now - th->last_run_time > two_s)
+				kind = 1;
+			if (kind >= 0) {
+				if (logs++ < 32)
+					kprintf("EXY lost thread %c: tid=%llu task=%p st=0x%x pri=%d runq=%p cont=%p last_run=%llums ago\n",
+					        'A' + kind, th->thread_id, th->task, th->state, th->sched_pri, th->runq,
+					        th->continuation, th->last_run_time ? (now - th->last_run_time) / 24000ULL : 0ULL);
+				th->runq = PROCESSOR_NULL;
+				thread_setrun(th, SCHED_PREEMPT | SCHED_TAILQ);
+			}
+		} else if ((th->state & (TH_WAIT | TH_TERMINATE)) == TH_WAIT && th->wait_timer_is_set &&
+		           th->wait_timer.call_entry.deadline + two_s < now) {
+			kind = 2;
+			if (logs++ < 32)
+				kprintf("EXY lost thread C: tid=%llu task=%p st=0x%x pri=%d ev=%p timer %llums overdue active=%d\n",
+				        th->thread_id, th->task, th->state, th->sched_pri, (void *)th->wait_event,
+				        (now - th->wait_timer.call_entry.deadline) / 24000ULL, th->wait_timer_active);
+			clear_wait_internal(th, THREAD_TIMED_OUT);
+		}
+		if (kind >= 0)
+			exy_sched_lost[kind]++;
+		thread_unlock(th);
+		splx(s);
+	}
+	lck_mtx_unlock(&tasks_threads_lock);
+}
+#endif
+
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 /* chagallte debug: total CPU time of a task in ms (dead + live threads) */
 uint32_t exy_task_cpu_ms(task_t task);
 uint32_t

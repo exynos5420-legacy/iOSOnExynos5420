@@ -140,6 +140,12 @@ void machine_init(void)
 {
     debug_log_init();
     clock_config();
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    {
+        extern void exynos5420_smp_park_test(void);
+        exynos5420_smp_park_test();     /* boot-arg smp_park=N: SMP bring-up probe */
+    }
+#endif
     return;
 }
 

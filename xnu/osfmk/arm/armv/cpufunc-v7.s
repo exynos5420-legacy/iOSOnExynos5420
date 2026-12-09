@@ -34,6 +34,11 @@
 #ifdef _ARM_ARCH_7
 
 #define ENTRY_NP ENTRY
+
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* A15 SMP cluster: TLB maintenance below is broadcast (inner shareable) */
+#define MULTIPROCESSOR 1
+#endif
 #define _C_LABEL(x) _ ##x
 
 ENTRY(arm_cpu_sleep)
@@ -52,7 +57,11 @@ ENTRY(arm_context_switch)
 	/* Uniprocessor Cortex-A5 (ACTLR.SMP=0): use non-shared (S=0) Inner+Outer WB-WA
 	 * page-table walks (IRGN=01 -> bit6=1,bit0=0; RGN=01 -> bits[4:3]=01 -> 0x48).
 	 * With L2_NG_BIT + hardware ASIDs, skip TLBIALL so SpringBoard & apps keep warm TLBs! */
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+	orr	r0, r0, #0x6a		@ SMP A15: inner-shareable WB-WA walks
+#else
 	orr	r0, r0, #0x48
+#endif
 	mcr	p15, 0, r0, c2, c0, 0	@ set the new TTB
 #else
 	mrc	p15, 0, r2, c0, c0, 5	@ get MPIDR
@@ -100,7 +109,11 @@ ENTRY(arm_tlb_flushID_RANGE)
 	mov r1, r1, lsr#12
 	mov r0, r0, lsl#12
 	mov r1, r1, lsl#12
+#ifdef MULTIPROCESSOR
+1:	mcr p15, 0, r0, c8, c3, 1 	@ flush I+D tlb single entry, inner shareable
+#else
 1:	mcr p15, 0, r0, c8, c7, 1 	@ flush I+D tlb single entry
+#endif
 	add r0, r0, #0x1000 		@ page size
 	cmp r0, r1
 	bcc 1b
@@ -172,6 +185,12 @@ ENTRY_NP(arm_icache_sync_range)
 	bhi	1b
 
 	dsb				@ data synchronization barrier
+#ifdef MULTIPROCESSOR
+	mov	r0, #0
+	mcr	p15, 0, r0, c7, c1, 0	@ ICIALLUIS: code written here may run on another core
+	mcr	p15, 0, r0, c7, c1, 6	@ BPIALLIS
+	dsb
+#endif
 	isb
 	bx	lr
 END(arm_icache_sync_range)
@@ -276,6 +295,11 @@ ENTRY(arm_idcache_wbinv_range)
 	bhi	1b
 
 	dsb				@ data synchronization barrier
+#ifdef MULTIPROCESSOR
+	mov	r0, #0
+	mcr	p15, 0, r0, c7, c1, 0	@ ICIALLUIS
+	dsb
+#endif
 	isb
 	bx	lr
 END(arm_idcache_wbinv_range)
@@ -287,8 +311,13 @@ ENTRY_NP(arm_idcache_wbinv_all)
 	push	{r0, lr}
 	bl	_C_LABEL(arm_dcache_wbinv_all)
 	mov	r0, #0
+#ifdef MULTIPROCESSOR
+	mcr	p15, 0, r0, c7, c1, 0	@ ICIALLUIS
+	mcr	p15, 0, r0, c7, c1, 6	@ BPIALLIS
+#else
 	mcr	p15, 0, r0, c7, c5, 0	@ ICIALLU
 	mcr	p15, 0, r0, c7, c5, 6	@ BPIALL
+#endif
 	dsb	sy
 	isb	sy
 	pop	{r0, pc}

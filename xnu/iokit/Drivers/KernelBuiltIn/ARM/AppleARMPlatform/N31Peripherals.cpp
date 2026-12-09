@@ -516,6 +516,7 @@ static int pmu_set_verify(uint8_t reg, uint8_t val)
     return 0;
 }
 
+#if !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)   /* chagall: pexpert/arm/pe_exynos5420_bt.c */
 extern "C" void n31_bt_uart_set_baud(uint32_t baud)
 {
     if (!gUart1 || !gClk || !baud || !gBtClkUngated) return;
@@ -703,6 +704,7 @@ extern "C" int n31_bt_is_online(void)
 {
     return gBtOnline ? 1 : 0;
 }
+#endif
 
 extern "C" void n31_codec_set_mute(bool mute)
 {
@@ -842,6 +844,71 @@ static OSDictionary *make_vol_ctrl(uint32_t id, uint32_t scope, uint32_t elem,
 }
 
 class IOAudio2DeviceUserClient;
+
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* chagallte backend: WM5102 + I2S0/IDMA (pexpert/arm/pe_exynos5420_audio.c), interrupt-driven.
+ * IDMA plays the CoreAudio output ring directly (physically contiguous, user mapping uncached) and the
+ * I2S0 period interrupt fires once per ring wrap -> zero timestamp published from IRQ context.
+ * No audioTick timer, no copying. Capture (mic) is not wired yet. */
+extern "C" {
+void     exy_wlan_start(void);
+void     exy_bt_start(void);
+void     exy_panel_irq_init(void);
+typedef void (*exy_audio_period_fn)(void *arg);
+int      exy_audio_start(uint32_t phys, uint32_t bytes, uint32_t period_bytes, uint32_t vol,
+                         exy_audio_period_fn cb, void *arg);
+void     exy_audio_stop(void);
+uint32_t exy_audio_position(void);
+void     exy_audio_volume(uint32_t vol, int mute);
+}
+static volatile IOAudio2EngineStatus *gChgStatus;
+static uint32_t gChgRingPhys, gChgVol = 60u;
+static bool gChgMute;
+static void chg_period(void *arg)
+{
+    (void)arg;
+    volatile IOAudio2EngineStatus *st = gChgStatus;
+    if (!st) return;
+    uint64_t now = mach_absolute_time();
+    uint64_t s = st->mSampleTime + N31_AUDIO_RING_FRAMES;
+    __asm__ volatile("dmb sy" ::: "memory");
+    st->mSampleTime = s;
+    st->mHostTime = now;
+    __asm__ volatile("dmb sy" ::: "memory");
+}
+static void chg_start_ring(uint32_t phys, uint32_t bytes, uint32_t rate)
+{
+    (void)rate;                                  /* WM5102 core runs 48 kHz */
+    gChgRingPhys = phys;
+    if (exy_audio_start(phys, bytes, bytes, gChgMute ? 0u : gChgVol, chg_period, NULL) != 0)
+        IOLog("IOAudio2Device: exy_audio_start failed\n");
+}
+static void chg_stop_ring(void) { exy_audio_stop(); }
+static uint32_t chg_dma_src_phys(void) { return gChgRingPhys + exy_audio_position(); }
+static uint32_t chg_rx_dst_phys(void) { return 0u; }
+static void chg_rx_start(uint32_t, uint32_t, uint32_t) { }
+static void chg_rx_stop(void) { }
+static void chg_enable_mic(bool) { }
+/* nano volume path works in dB; map -57..0 dB onto the 0..100 scalar the WM5102 core takes */
+static uint8_t chg_db_to_vol(int32_t db)
+{
+    if (db <= -57) return 0u;
+    if (db >= 0) return 100u;
+    return (uint8_t)(100 + (db * 100) / 57);
+}
+static void chg_set_volume(uint8_t v) { gChgVol = v > 100u ? 100u : v; exy_audio_volume(gChgVol, gChgMute); }
+static void chg_set_mute(bool m) { gChgMute = m; exy_audio_volume(gChgVol, m); }
+#define n31_i2s0_start_ring      chg_start_ring
+#define n31_i2s0_stop_ring       chg_stop_ring
+#define n31_i2s0_dma_src_phys    chg_dma_src_phys
+#define n31_i2s0_rx_dma_dst_phys chg_rx_dst_phys
+#define n31_i2s0_start_rx_ring   chg_rx_start
+#define n31_i2s0_stop_rx_ring    chg_rx_stop
+#define n31_codec_enable_mic     chg_enable_mic
+#define n31_codec_db_to_reg      chg_db_to_vol
+#define n31_codec_set_volume     chg_set_volume
+#define n31_codec_set_mute       chg_set_mute
+#endif
 
 class IOAudio2Device : public IOService {
     OSDeclareDefaultStructors(IOAudio2Device)
@@ -1123,6 +1190,10 @@ bool IOAudio2Device::start(IOService *provider)
     bzero(fOutVirt, N31_AUDIO_RING_BYTES);
     bzero(fInVirt,  N31_AUDIO_RING_BYTES);
     fStatus->mSeed = 1ULL;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    fSampleRate = 48000u;
+    gChgStatus = fStatus;
+#endif
 
     fLoop = IOWorkLoop::workLoop();
     fTimer = IOTimerEventSource::timerEventSource(this, audioTick);
@@ -1232,7 +1303,9 @@ IOReturn IOAudio2Device::startIO(void)
         }
         fRunning = true;
         setProperty("is running", true);
-        fTimer->setTimeoutMS(10);
+#if !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+        fTimer->setTimeoutMS(10);       /* chagallte: I2S0 period IRQ instead (chg_period) */
+#endif
         fStartCount++;
         IOLog("IOAudio2Device: StartIO #%u rate=%uHz inActive=%u\n",
               fStartCount, fSampleRate, (unsigned)fInActive);
@@ -1338,6 +1411,9 @@ IOReturn IOAudio2Device::setControlValue(uint32_t ctrlId, uint32_t val, uint32_t
 IOReturn IOAudio2Device::setSampleRate(uint32_t hz)
 {
     if (hz != 44100u && hz != 48000u) hz = 44100u;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    hz = 48000u;
+#endif
     IOLockLock(fLock);
     fSampleRate = hz;
     setProperty("sample rate", ((unsigned long long)fSampleRate) << 32, 64);
@@ -1376,6 +1452,9 @@ IOReturn IOAudio2Device::mapMemory(UInt32 type, IOOptionBits *options, IOMemoryD
     if (!buf) return kIOReturnBadArgument;
     buf->retain();
     *options = 0;
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    if (buf == fOutRingBuf) *options = kIOMapInhibitCache;   /* IDMA reads DRAM directly, no cleaning tick */
+#endif
     *memory = buf;
     return kIOReturnSuccess;
 }
@@ -2314,7 +2393,30 @@ void n31_register_peripherals(IOService *platform)
         IOLog("N31Crypto: published AppleKeyStore + IOAESAccelerator + AppleMobileFileIntegrity + SysCfg + wlan + IONetworkStack\n");
     }
 #if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
-    return;     /* chagallte: software crypto/identity services only, no nano MMIO */
+    /* chagallte audio: IOAudio2Device on the WM5102/I2S0 backend (no nano MMIO) */
+    int noaudio = 0;
+    if (platform && !(PE_parse_boot_argn("exy_noaudio", &noaudio, sizeof(noaudio)) && noaudio)) {
+        IOAudio2Device *aud = new IOAudio2Device;
+        if (aud) {
+            if (aud->init() && aud->attach(platform)) {
+                if (aud->start(platform)) aud->registerService();
+                else aud->detach(platform);
+            }
+            aud->release();
+        }
+    }
+    exy_panel_irq_init();   /* i80 panel: refresh on present + i80-done IRQ instead of the 20 Hz tick */
+    {   /* chagallte Wi-Fi bus (BCM4354 SDIO, interrupt-driven): bring-up test until the en0/IO80211 layer lands */
+        int wifi = 0;
+        if (PE_parse_boot_argn("exy_wifi", &wifi, sizeof(wifi)) && wifi)
+            exy_wlan_start();
+    }
+    {   /* chagallte Bluetooth (BCM4354 BT on UART0, interrupt-driven): power, patch download, BSD transport */
+        int bt = 0;
+        if (PE_parse_boot_argn("exy_bt", &bt, sizeof(bt)) && bt)
+            exy_bt_start();
+    }
+    return;     /* chagallte: software crypto/identity services + audio only, no nano MMIO */
 #endif
     if (!gAudioLock) gAudioLock = IOLockAlloc();
     if (!gBtLock) gBtLock = IOLockAlloc();

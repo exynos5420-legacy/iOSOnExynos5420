@@ -49,6 +49,9 @@
 _OSCompareAndSwap64:
     ldr     r12, [sp]
     stmfd   sp!,{r4,r5,lr}
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    dmb     ish
+#endif
 _loop:
     /* ldrexd  r4, [r12] */
 #ifdef NO_EXCLUSIVES
@@ -69,6 +72,9 @@ _loop:
 #endif
     cmp     r4, #0
     bne     _loop
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    dmb     ish
+#endif
     mov     r0, #1
 ret:
     ldmfd   sp!,{r4,r5,pc}
@@ -77,6 +83,9 @@ ret:
 .globl _OSAddAtomic64
 _OSAddAtomic64:
     stmfd   sp!, {r4-r9,lr}
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    dmb     ish
+#endif
 loop:
 #ifdef NO_EXCLUSIVES
     ldrd    r4, [r2]
@@ -93,6 +102,9 @@ loop:
 #endif
     cmp     r3, #0
     bne     loop
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    dmb     ish
+#endif
     mov     r0, r4
     mov     r1, r5
     ldmfd   sp!, {r4-r9,pc}

@@ -332,8 +332,25 @@ static void dvfs_init(void)
 	go(FAST_LEVEL);
 }
 
+/* PMIC requests from other drivers, run here so every HSI2C7 access stays on the lightning_bolt thread (no lock).
+ * exy_pmic_req: 1 = turn on the S2MPS11 BT 32.768 kHz output (RTC_CTRL 0x0B bit 2) -> 2 done / 3 failed. */
+volatile uint32_t exy_pmic_req, exy_pmic_req_val;
+extern kern_return_t thread_wakeup_prim(event_t event, boolean_t one_thread, wait_result_t result);
+static void pmic_requests(void)
+{
+	if (exy_pmic_req != 1u) return;
+	uint8_t v = 0;
+	int r = exy_pmic_ensure();
+	if (!r) r = exy_pmic_rd(0x0Bu, &v);
+	if (!r && !(v & 4u)) r = exy_pmic_wr(0x0Bu, (uint8_t)(v | 4u));
+	exy_pmic_req_val = v;
+	exy_pmic_req = r ? 3u : 2u;
+	thread_wakeup_prim((event_t)&exy_pmic_req, FALSE, THREAD_AWAKENED);
+}
+
 void exy_dvfs_tick(void)
 {
+	pmic_requests();
 	if (dvfs_state == 0) { dvfs_init(); return; }
 	if (dvfs_state < 0) return;
 	int t = max_temp_c();

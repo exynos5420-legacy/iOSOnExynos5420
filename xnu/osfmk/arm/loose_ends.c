@@ -434,14 +434,19 @@ kern_return_t copypv(addr64_t src64, addr64_t snk64, unsigned int size, int whic
         snk64 = phys_to_virt(snk64);
 
     /*
-     * If it's a kernel copy, use ovbcopy. 
+     * One side virtual: kernel map -> bcopy; user map -> copyin (virtual source) or copyout (virtual sink),
+     * which fault the user page in or fail with EFAULT instead of a kernel data abort.
+     * (The old code called copyout(user src, phys sink) for writes and its copyin branch was unreachable.)
      */
-    if (!(which & (cppvKmap | cppvPsrc)))
-        copyout(src64, snk64, size);
-    else if (!(which & (cppvKmap | cppvPsrc)))
-        copyin(src64, snk64, size);
-    else
-        bcopy(src64, snk64, size);
+    if (bothphys || (which & cppvKmap)) {
+        bcopy((const void *)(uintptr_t)src64, (void *)(uintptr_t)snk64, size);
+    } else if (which & cppvPsrc) {
+        if (copyout((const void *)(uintptr_t)src64, (user_addr_t)snk64, size))
+            return KERN_FAILURE;
+    } else {
+        if (copyin((user_addr_t)src64, (void *)(uintptr_t)snk64, size))
+            return KERN_FAILURE;
+    }
 
     return KERN_SUCCESS;
 }

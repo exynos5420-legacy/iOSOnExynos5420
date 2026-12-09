@@ -198,6 +198,7 @@ int main(int argc, char **argv)
     DECLARE("MACHINE_THREAD", offsetof(thread_t, machine));
     DECLARE("MACHINE_THREAD_PREEMPT_COUNT",
             offsetof(thread_t, machine.preempt_count));
+    DECLARE("CPU_IRQ_STACK_TOP", offsetof(cpu_data_t *, cpu_irq_stack_top));
     DECLARE("MACHINE_THREAD_CPU_DATA", offsetof(thread_t, machine.cpu_data));
     DECLARE("MACHINE_THREAD_CTHREAD_SELF",
             offsetof(thread_t, machine.cthread_self));

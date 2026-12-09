@@ -271,6 +271,13 @@ int ml_get_max_cpus(void)
 
 void ml_init_max_cpus(unsigned long max_cpus)
 {
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    /* The device tree describes one CPU; SMP bring-up already set the real count.
+     * Never shrink it: per-cpu arrays (mcache, ...) are sized from max_cpus. */
+    extern unsigned int real_ncpus;
+    if (max_cpus < real_ncpus)
+        max_cpus = real_ncpus;
+#endif
     machine_info.max_cpus = max_cpus;
     machine_info.physical_cpu_max = max_cpus;
     machine_info.logical_cpu_max = max_cpus;

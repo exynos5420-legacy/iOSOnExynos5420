@@ -25,7 +25,8 @@ uint32_t exy_mali_submit(int ci, const uint32_t *in, int *bad);
 uint32_t exy_mali_import(int ci, uint32_t uva, uint32_t size);
 int exy_mali_release(int ci, uint32_t va);
 uint32_t exy_mali_slice_pa(int ci);
-uint32_t exy_mali_slice_size(void);
+uint32_t exy_mali_slice_size(int ci);
+uint32_t exy_mali_wait(void);
 uint32_t exy_mali_snap_pa(void);
 uint32_t exy_mali_snap_size(void);
 }
@@ -144,6 +145,11 @@ IOReturn ExynosMaliUserClient::externalMethod(uint32_t sel, IOExternalMethodArgu
         a->scalarOutputCount = 1;
         return va ? kIOReturnSuccess : kIOReturnNoMemory;
     }
+    case 5: {   /* WAIT: collect the async chain */
+        uint32_t st = exy_mali_wait();
+        if (a->scalarOutput && a->scalarOutputCount >= 1) { a->scalarOutput[0] = st; a->scalarOutputCount = 1; }
+        return kIOReturnSuccess;
+    }
     case 4:
         if (!a->scalarInput || a->scalarInputCount < 1) return kIOReturnBadArgument;
         return exy_mali_release(ci, (uint32_t)a->scalarInput[0]) ? kIOReturnSuccess : kIOReturnBadArgument;
@@ -162,7 +168,7 @@ IOReturn ExynosMaliUserClient::clientMemoryForType(UInt32 type, IOOptionBits *op
         int ci = exy_mali_client_enter(this);
         if (ci == -1) return kIOReturnNoMemory;
         if (ci < 0) return kIOReturnIOError;
-        md = IOMemoryDescriptor::withPhysicalAddress(exy_mali_slice_pa(ci), exy_mali_slice_size(), kIODirectionInOut);
+        md = IOMemoryDescriptor::withPhysicalAddress(exy_mali_slice_pa(ci), exy_mali_slice_size(ci), kIODirectionInOut);
     }
     if (!md) return kIOReturnIOError;
     if (options) *options = kIOMapWriteCombineCache;

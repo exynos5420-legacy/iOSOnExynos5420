@@ -6,6 +6,115 @@ Say hello to the world’s lightest iOS device at just 31 grams. When running iP
 
 Contributions are welcome! See [Contributing to iOS on iPod nano](#contributing-to-ios-on-ipod-nano), join the [iOS and NanoApps Discord](https://discord.gg/Er3KJwaCMg), and share your setup on [r/ipod](https://www.reddit.com/r/ipod/).
 
+## iOS 10 on Samsung Galaxy Tab S 10.5 LTE (chagallte, SM-T805, Exynos 5420)
+
+This tree also builds the kernel for the `EXYNOS5420_CHAGALL` board: iOS 10.3.4 from the iPad 4 IPSW running on
+the Tab S with touch, buttons, Mali-T628 GPU (Mesa Panfrost), audio, battery, RTC, accelerometer and Wi-Fi.
+The kernel is never flashed. lk2nd (Exynos 5420 port) sits in BOOT, and every iOS boot
+is a `fastboot boot`. Android's SYSTEM and USERDATA partitions are replaced by the iOS rootfs and `/var`.
+
+Paths below beginning with `ios/` are relative to the chagallte workspace this repository is checked out in
+(`ios/ext/iOSOniPodNano`). That workspace holds the Linux build wrapper, the toolchain and the boot-image packager.
+
+### Compiling
+
+Requirements (Linux host): clang 21, GNU make, python3. The toolchain in `ios/work/xnubuild/tc/` comes from an
+Ubuntu trusty chroot: `ld64-274.2`, `mig`/`migcom`, `kextsymboltool`, `setsegname` and `unifdef`, plus the
+`xcrun`/`clang` wrappers that map Apple flags onto host clang.
+
+1. Kernel:
+
+   ```sh
+   cd ios
+   work/xnubuild/build.sh EXYNOS5420_CHAGALL DEVELOPMENT
+   # -> work/xnubuild/out/EXYNOS5420_CHAGALL/obj/DEVELOPMENT_ARM_EXYNOS5420_CHAGALL/mach_kernel
+   #    (log: work/xnubuild/out/EXYNOS5420_CHAGALL/build.log)
+   ```
+
+   Make does not track flag changes. After you edit the wrappers, delete the `*.o`/`*.cpo` files under `out/`.
+
+2. Boot image. This wraps the kernel with the DeviceTree, boot-args, the trampoline, the cpu1mon USB debug monitor,
+   and the Bluetooth/Wi-Fi firmware:
+
+   ```sh
+   python3 tools/mkxnu5420_nano.py --args "-v cpus=1 debug=0x8 ios_ver=10" -o out/nano.bin
+   # -> out/nano-boot.img (Android boot image for lk2nd)
+   ```
+
+   Useful boot-args:
+   - `cpus=1|3`: `cpus=3` reaches the Home screen but is still experimental.
+   - `exy_wifi=1`: starts the BCM4354 driver.
+
+3. GL driver (optional, needed for GPU acceleration). This builds `Mali400GLDriverEX.bundle` from `ios/gpu/ios-gl`
+   against the cross-built Mesa in `ios/gpu/build-ios9`:
+
+   ```sh
+   gpu/ios-gl/build.sh      # -> out/ios-gl/Mali400GLDriverEX.bundle
+   ```
+
+### Preparing the rootfs
+
+`preproot.sh` turns a stock iPad 4 IPSW into the two eMMC images. You need
+`iPad_32bit_10.3.4_14G61_Restore.ipsw` (MD5 `0cadbeb281dc07a0c276926619f4f891`); its rootfs is not encrypted.
+
+```sh
+# needs: sudo, hfsplus kernel module, hfsprogs (mkfs.hfsplus), img2simg, unzip, python3,
+#        and xpwn's `dmg` (or Legacy-iOS-Kit's copy) or dmg2img
+GLBUNDLE=../../out/ios-gl/Mali400GLDriverEX.bundle ./preproot.sh iPad_32bit_10.3.4_14G61_Restore.ipsw out-ios10
+```
+
+It produces:
+
+- `out-ios10/root10-exy.raw` (SYSTEM): the stock rootfs with these changes:
+  - `/etc/fstab` set to `disk0s1` = `/` read-only and `disk0s2` = `/private/var`.
+  - `Setup.app` removed.
+  - The zh-Hant linguistic assets removed, to make room.
+  - The GL bundle installed.
+- `out-ios10/var10.simg` (USERDATA): a journaled HFSX `/var` seeded from the rootfs, with Setup and activation
+  pre-completed (`tools/chagallte/mkvar10.py`).
+- `out-ios10/removed/`: the files taken out of the rootfs.
+
+`HDR_PATCH=1` stubs `FigSampleBufferProcessorCreateForHDR` in the dyld cache. You only need it when running
+without the GL bundle (mediaserverd aborts otherwise).
+
+### Installing
+
+Installing replaces Android SYSTEM and USERDATA. Back up anything you need first.
+
+1. Flash lk2nd to BOOT from download mode (Vol- + Home + Power, then Vol+):
+
+   ```sh
+   heimdall flash --BOOT lk2nd.img        # lk2nd built for chagalllte
+   ```
+
+   The tab reboots into lk2nd fastboot. Check it with `fastboot devices`.
+
+2. Write the iOS images from lk2nd:
+
+   ```sh
+   fastboot flash system   out-ios10/root10-exy.raw    # ~140 s
+   fastboot flash userdata out-ios10/var10.simg         # wipes Android userdata
+   ```
+
+3. Boot iOS. The kernel is not flashed, so lk2nd stays in BOOT:
+
+   ```sh
+   fastboot boot out/nano-boot.img
+   ```
+
+   The Home screen appears after about 75-110 s. `ios/work/nanoboot.sh` does the same boot and also pulls the
+   kernel log over USB through cpu1mon:
+
+   ```sh
+   PANEL=on IMG=out/nano-boot.img work/nanoboot.sh mylog     # -> work/mylog.log
+   ```
+
+   Live debugging: `python3 ~/exynos5/cpu1mon/host/mon.py status|log|fb|tap|key|screen on|reboot bootloader`.
+
+To go back to Android, flash stock `system` from lk2nd, then flash stock `boot.img` with heimdall from download
+mode. Charging works only under stock Android for now. Download mode does not reset the MUIC USB path, so after an
+iOS run go through lk2nd before using heimdall.
+
 ## Installing iOS on iPod nano
 
 1. [Install the latest version of NanoApps](https://github.com/nfzerox/NanoApps#download-and-install-nanoapps) on iPod nano.

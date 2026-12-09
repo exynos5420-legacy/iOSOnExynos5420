@@ -48,9 +48,18 @@
  * lck_mtx_ilk_unlock
  */
 EnterARM(lck_mtx_ilk_unlock)
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    dmb     ish
+1:  ldrex   r2, [r0]
+    bic     r3, r2, #1
+    strex   r2, r3, [r0]
+    cmp     r2, #0
+    bne     1b
+#else
     ldr     r2, [r0]
     bic     r3, r2, #1
     str     r3, [r0]
+#endif
     b       __enable_preemption
 
 /**
@@ -79,8 +88,10 @@ EnterARM(machine_idle)
 /**
  * machine_signal_idle
  */
+#if !defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
 EnterThumb(machine_signal_idle)
     bx      lr
+#endif
 
 /**
  * machine_callstack
@@ -261,8 +272,13 @@ __preempt:
  * saved from machine_set_current_thread.
  */
 EnterARM(current_thread)
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    /* SMP: per-core thread register (Switch_context/machine_set_current_thread keep it) */
+    mrc     p15, 0, r0, c13, c0, 4
+#else
     LOAD_ADDR(r0, CurrentThread)
     ldr     r0, [r0]
+#endif
     bx      lr
 
 /**
@@ -276,7 +292,11 @@ EnterARM(current_thread)
 EnterARM(set_mmu_ttb)
 #if defined(BOARD_CONFIG_S5L8740_N31)
     dsb     sy
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    orr     r0, r0, #0x6a       /* IRGN WBWA | S | NOS (inner shareable) | RGN WBWA */
+#else
     orr     r0, r0, #0x48
+#endif
     mcr     p15, 0, r0, c2, c0, 0
     dsb     sy
     isb     sy
@@ -288,7 +308,11 @@ EnterARM(set_mmu_ttb)
 EnterARM(set_mmu_ttb_alt)
 #if defined(BOARD_CONFIG_S5L8740_N31)
     dsb     sy
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+    orr     r0, r0, #0x6a       /* IRGN WBWA | S | NOS (inner shareable) | RGN WBWA */
+#else
     orr     r0, r0, #0x48
+#endif
     mcr     p15, 0, r0, c2, c0, 1
     dsb     sy
     isb     sy

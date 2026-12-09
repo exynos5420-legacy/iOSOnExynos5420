@@ -2203,10 +2203,6 @@ done:
 			return (0);
 #endif
 	}
-#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
-	if (strcmp(target, "Sandbox") == 0)
-		printf("EXY sandbox: pid=%d %s call=%d -> %d\n", p->p_pid, p->p_comm, uap->call, error);
-#endif
 #endif
 	return (error);
 }

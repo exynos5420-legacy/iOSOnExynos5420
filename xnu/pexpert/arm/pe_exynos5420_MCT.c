@@ -14,6 +14,7 @@
 #include <pexpert/arm/protos.h>
 #include <machine/machine_routines.h>
 
+#include <kern/cpu_number.h>
 #include "pe_exynos5420_MCT.h"
 #include "pe_exynos5420_GIC.h"
 
@@ -122,14 +123,49 @@ void exynos5420_mct_ack(void)
 	REG32(gMct + MCT_L_BASE(0) + MCT_L_INT_CSTAT) = 1;
 }
 
+/* SMP: periodic tick on MCT local timer `cpu` (L1/L2 for cores 1/2), same rate as L0. */
+static void mct_lc_wr(uint32_t cpu, uint32_t off, uint32_t v, uint32_t wbit)
+{
+	vm_offset_t lb = gMct + MCT_L_BASE(cpu);
+	REG32(lb + off) = v;
+	mct_wait(lb + MCT_L_WSTAT, wbit);
+}
+
+void exynos5420_mct_local_start(uint32_t cpu)
+{
+	vm_offset_t lb = gMct + MCT_L_BASE(cpu);
+
+	mct_lc_wr(cpu, MCT_L_TCON, 0, 1u << 3);
+	REG32(lb + MCT_L_INT_CSTAT) = 3;
+	mct_lc_wr(cpu, MCT_L_TCNTB, 1, 1u << 0);
+	mct_lc_wr(cpu, MCT_L_ICNTB, ((EXY_MCT_HZ / 2u) / EXY_TICK_HZ) | MCT_L_ICNTB_MANUAL, 1u << 1);
+	REG32(lb + MCT_L_INT_ENB) = 1;
+	mct_lc_wr(cpu, MCT_L_TCON, MCT_L_TCON_TIMER_START | MCT_L_TCON_INT_START | MCT_L_TCON_INTERVAL, 1u << 3);
+}
+
+void exynos5420_mct_ack_cpu(uint32_t cpu)
+{
+	REG32(gMct + MCT_L_BASE(cpu) + MCT_L_INT_CSTAT) = 1;
+}
+
+volatile uint32_t gExyTickCountCpu[4];
+
+void exynos5420_mct_tick_secondary(void *context)
+{
+	gExyTickCountCpu[cpu_number() & 3]++;
+	rtclock_intr((arm_saved_state_t *)context);
+}
+
 void exynos5420_mct_tick(void *context)
 {
 	gExyTickCount++;
 	gHadTick = 1;
 	/* Command-mode (i80) panel: it only shows the framebuffer after a
 	 * software trigger, so refresh it at 20 Hz. */
-	if ((gExyTickCount % (EXY_TICK_HZ / 20u)) == 0)
-		exynos5420_panel_trigger();
+	if ((gExyTickCount % (EXY_TICK_HZ / 20u)) == 0) {
+		extern void exynos5420_panel_tick(void);
+		exynos5420_panel_tick();                 /* legacy 20 Hz refresh until the i80-done IRQ works */
+	}
 	{
 		extern void exy_prof_sample(arm_saved_state_t *);
 		exy_prof_sample((arm_saved_state_t *)context);

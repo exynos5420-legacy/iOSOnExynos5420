@@ -26,6 +26,7 @@ extern int exy_pmic_wr(uint8_t reg, uint8_t v);
 extern int exy_pmic_ensure(void);
 extern int n31_display_is_on(void);
 extern void n31_touch_inject(uint16_t x, uint16_t y, uint32_t down);
+extern void exy_hid_kick(void);
 extern kern_return_t kernel_thread_start(thread_continue_t continuation, void *parameter, thread_t *new_thread);
 extern void thread_deallocate(thread_t thread);
 
@@ -45,8 +46,23 @@ extern void thread_deallocate(thread_t thread);
 #define SYSREG_PA     0x10050000u
 #define SYS_I2C_CFG   0x234u       /* bit n = 1: channel n on HSI2C; 0: legacy s3c I2C */
 #define GPX_PA        0x13400000u
+#define GPX0CON       0xC00u
 #define GPX1CON       0xC20u
 #define GPX1DAT       0xC24u
+#define GPX2CON       0xC40u
+/* EINT (alive GPX bank): EXT_INT4n_{CON,MASK,PEND} for GPX0..3 (n = 0..3) */
+#define EINT_CON(n)   (0xE00u + 4u * (n))   /* 4 bits/pin: 0 low, 1 high, 2 fall, 3 rise, 4 both */
+#define EINT_MASK(n)  (0xF00u + 4u * (n))
+#define EINT_PEND(n)  (0xF40u + 4u * (n))   /* write 1 to clear */
+/* Interrupt combiner: groups 0..31 -> GIC SPI 0..31; 4 groups per 0x10 block, 8 bits per group */
+#define COMBINER_PA   0x10440000u
+#define COMB_ENSET(g) (0x10u * ((g) / 4u) + 0x0u)
+#define COMB_BIT(g, b) (1u << (8u * ((g) % 4u) + (b)))
+/* GIC IDs (32 + SPI) of the EINT lines used here (downstream irqs-exynos5.h) */
+#define GIC_EINT2_3   (32u + 25u)  /* combiner 25: EINT2 (vol+ GPX0[2]) bit0, EINT3 (vol- GPX0[3]) bit1 */
+#define GIC_EINT5     (32u + 26u)  /* combiner 26 bit1: EINT5 (home GPX0[5]) */
+#define GIC_EINT14    (32u + 31u)  /* combiner 31 bit0: EINT14 = touch ATTN GPX1[6] (board-chagall-input.c) */
+#define GIC_EINT16_31 (32u + 32u)  /* direct SPI 32: EINT18 = power GPX2[2] */
 #define TS_ADDR       0x20u
 #define S2MPS11_L24CTRL 0x54u
 #define S2MPS11_L32CTRL 0x5Cu
@@ -227,19 +243,15 @@ static int touch_probe(void)
 
 /* ---- polling ---- */
 static uint16_t cur_x, cur_y;
-static uint32_t cur_down, held_polls, fake_seq;
+static uint32_t cur_down, fake_seq;
 
 static void report(uint32_t down, uint32_t x, uint32_t y)
 {
 	if (x >= TS_W) x = TS_W - 1u;
 	if (y >= TS_H) y = TS_H - 1u;
 	int moved = down && (x != cur_x || y != cur_y);
-	if (down == cur_down && !moved) {
-		/* keep a motionless held finger alive (the HID service ends injected contacts after 1.5 s) */
-		if (down && ++held_polls >= 25u) { held_polls = 0; n31_touch_inject(cur_x, cur_y, 1); exy_touch.injects++; }
-		return;
-	}
-	held_polls = 0;
+	if (down == cur_down && !moved)
+		return;              /* HID no longer times contacts out (lift comes from the controller) */
 	if (down) { cur_x = (uint16_t)x; cur_y = (uint16_t)y; }
 	cur_down = down;
 	n31_touch_inject(cur_x, cur_y, down);
@@ -290,6 +302,7 @@ static void key_push(uint16_t u, uint8_t down)
 	key_ring[key_tail].down = down;
 	__asm__ volatile("dmb sy" ::: "memory");
 	key_tail = next;
+	exy_hid_kick();                      /* event-driven HID: no polling on the IOKit side */
 }
 
 static void keys_poll(void)
@@ -325,27 +338,101 @@ int n31_pmu_poll_button(uint16_t *usage_page, uint16_t *usage, uint32_t *down)
 	return 1;
 }
 
+/* ---- interrupts: touch ATTN (EINT14, level low) + keys (EINT2/3/5/18, both edges) ----
+ * The handler only masks the (level) touch line / clears pending bits and wakes touch_thread;
+ * all I2C stays in the thread.  The thread unmasks ATTN before sleeping again. */
+#include "pe_exynos5420_GIC.h"
+extern wait_result_t thread_block(thread_continue_t continuation);
+extern wait_result_t assert_wait_timeout(event_t event, wait_interrupt_t interruptible,
+                                         uint32_t interval, uint32_t scale_factor);
+extern kern_return_t thread_wakeup_prim(event_t event, boolean_t one_thread, wait_result_t result);
+static int irq_ok;
+static uint32_t touch_evt;
+static volatile uint32_t eint_count;
+#define TOUCH_PIN 6u        /* GPX1[6] */
+#define KEYS0     ((1u << 2) | (1u << 3) | (1u << 5))   /* GPX0: vol+, vol-, home */
+#define KEYS2     (1u << 2)                              /* GPX2: power */
+
+static void exy_touch_eint_irq(unsigned int id, void *arg)
+{
+	(void)id; (void)arg;
+	if (!irq_ok)
+		return;
+	uint32_t p0 = trd(gpx + EINT_PEND(0)) & KEYS0;
+	uint32_t p1 = trd(gpx + EINT_PEND(1)) & (1u << TOUCH_PIN);
+	uint32_t p2 = trd(gpx + EINT_PEND(2)) & KEYS2;
+	if (p1) twr(gpx + EINT_MASK(1), trd(gpx + EINT_MASK(1)) | p1);   /* level: hold off until read */
+	if (p0) twr(gpx + EINT_PEND(0), p0);
+	if (p1) twr(gpx + EINT_PEND(1), p1);
+	if (p2) twr(gpx + EINT_PEND(2), p2);
+	eint_count++;
+	thread_wakeup_prim((event_t)&touch_evt, FALSE, THREAD_AWAKENED);
+}
+
+static void eint_setup(void)
+{
+	uintptr_t comb = ml_io_map(COMBINER_PA, 0x1000);
+	if (!comb || !gpx) return;
+	/* pins -> EINT function (0xF); DAT stays readable for keys_poll()/ATTN */
+	twr(gpx + GPX1CON, trd(gpx + GPX1CON) | (0xFu << (4u * TOUCH_PIN)));
+	twr(gpx + GPX0CON, trd(gpx + GPX0CON) | (0xFu << 8) | (0xFu << 12) | (0xFu << 20));
+	twr(gpx + GPX2CON, trd(gpx + GPX2CON) | (0xFu << 8));
+	/* trigger: touch level-low, keys both edges */
+	twr(gpx + EINT_CON(1), (trd(gpx + EINT_CON(1)) & ~(7u << (4u * TOUCH_PIN))));
+	twr(gpx + EINT_CON(0), (trd(gpx + EINT_CON(0)) & ~((7u << 8) | (7u << 12) | (7u << 20))) |
+	                       (4u << 8) | (4u << 12) | (4u << 20));
+	twr(gpx + EINT_CON(2), (trd(gpx + EINT_CON(2)) & ~(7u << 8)) | (4u << 8));
+	twr(gpx + EINT_PEND(0), KEYS0);
+	twr(gpx + EINT_PEND(1), 1u << TOUCH_PIN);
+	twr(gpx + EINT_PEND(2), KEYS2);
+	irq_ok = 1;
+	twr(gpx + EINT_MASK(0), trd(gpx + EINT_MASK(0)) & ~KEYS0);
+	twr(gpx + EINT_MASK(2), trd(gpx + EINT_MASK(2)) & ~KEYS2);
+	/* (touch ATTN is unmasked by touch_thread before it sleeps) */
+	twr(comb + COMB_ENSET(25), COMB_BIT(25, 0) | COMB_BIT(25, 1));
+	twr(comb + COMB_ENSET(26), COMB_BIT(26, 1));
+	twr(comb + COMB_ENSET(31), COMB_BIT(31, 0));
+	static const unsigned ids[4] = { GIC_EINT2_3, GIC_EINT5, GIC_EINT14, GIC_EINT16_31 };
+	for (int i = 0; i < 4; i++)
+		exynos5420_irq_register(ids[i], exy_touch_eint_irq, 0, 1u);   /* core 0 */
+	kprintf("EXYTOUCH: EINT mode (touch EINT14 + keys EINT2/3/5/18)\n");
+}
+
 static void touch_thread(void *p, wait_result_t w)
 {
 	(void)p; (void)w;
 	for (;;) {
 		keys_poll();
-		if (n31_display_is_on() && touch_ok)
-			touch_poll_once();
-		IOSleep(10);
+		if (n31_display_is_on() && touch_ok) {
+			/* drain: read while ATTN is asserted (bounded) */
+			uint32_t n = 0;
+			do {
+				touch_poll_once();
+			} while (++n < 8u && gpx && !((trd(gpx + GPX1DAT) >> TOUCH_PIN) & 1u));
+		}
+		if (!irq_ok) { IOSleep(10); continue; }
+		/* pure EINT: the 1 s timeout only serves cpu1mon fake input (exy_touch_fake) and a lost edge */
+		assert_wait_timeout((event_t)&touch_evt, THREAD_UNINT, 1000u, 1000u * NSEC_PER_USEC);
+		twr(gpx + EINT_MASK(1), trd(gpx + EINT_MASK(1)) & ~(1u << TOUCH_PIN));
+		thread_block(THREAD_CONTINUE_NULL);
 	}
 }
 
 void exy_touch_tick(void)
 {
-	static int state;     /* 0 = waiting, 1 = running, -1 = failed */
-	static uint32_t ticks;
-	if (state || ++ticks < 3u) return;   /* after DVFS init (first tick) */
+	static volatile int state;     /* 0 = waiting, 2 = probing, 1 = running, -1 = failed */
+	static volatile uint32_t ticks;
+	if (state || __sync_add_and_fetch(&ticks, 1u) < 3u) return;   /* after DVFS init (first tick) */
+	/* SMP: the probe takes > 1 s, so the next 1 Hz tick (possibly on another core) used to start a
+	 * second probe + second polling thread on the same I2C bus -> corrupted transfers. */
+	if (!__sync_bool_compare_and_swap(&state, 0, 2)) return;
 	exy_touch.magic = 0x48435554u;       /* 'TUCH' */
 	int r = touch_probe();
 	if (r) kprintf("EXYTOUCH: probe failed %d (keys only)\n", r);
 	else touch_ok = 1;
 	if (!gpx) gpx = ml_io_map(GPX_PA, 0x1000);
+	if (!PE_parse_boot_argn("exy_touch_poll", &ticks, sizeof(ticks)))
+		eint_setup();
 	thread_t t;
 	if (kernel_thread_start((thread_continue_t)touch_thread, 0, &t) != KERN_SUCCESS) { state = -1; return; }
 	thread_deallocate(t);

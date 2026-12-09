@@ -43,6 +43,27 @@
  * Take the value in the destination, compare it to the old value, if equal
  * atomically write the new value to the address. 
  */
+#if defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+EnterARM(hw_compare_and_store)
+EnterARM(OSCompareAndSwap)
+    mov     r12, r0
+    dmb     ish
+loop:
+    ldrex   r3, [r2]
+    cmp     r3, r12
+    bne     cas_fail
+    strex   r0, r1, [r2]
+    cmp     r0, #0
+    bne     loop
+    dmb     ish
+    mov     r0, #1
+    bx      lr
+cas_fail:
+    clrex
+    dmb     ish
+    mov     r0, #0
+    bx      lr
+#else
 EnterARM(hw_compare_and_store)
 EnterARM(OSCompareAndSwap)
     mov     r12, r0
@@ -55,6 +76,7 @@ loop:
     eors    r0, r0, #1
     bxne    lr
     b       loop
+#endif
 
 /*
  * Atomic functions

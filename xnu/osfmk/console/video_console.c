@@ -179,6 +179,15 @@ MACRO_END
 MACRO_BEGIN						\
 	simple_unlock(&vcputc_lock);			\
 MACRO_END
+#elif defined(BOARD_CONFIG_EXYNOS5420_CHAGALL)
+/* SMP: several cores print at once; unlocked gc_putchar/scroll garbles the -v console. */
+static hw_lock_data_t vcputc_lock;
+
+#define VCPUTC_LOCK_INIT()	hw_lock_init(&vcputc_lock)
+
+#define VCPUTC_LOCK_LOCK()	hw_lock_lock(&vcputc_lock)
+
+#define VCPUTC_LOCK_UNLOCK()	hw_lock_unlock(&vcputc_lock)
 #else
 static hw_lock_data_t vcputc_lock;
 
